@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project 3: Persist orderflow in PostgreSQL | Backend in 7</title>
+<meta name="description" content="Replace the fake repository with SQLAlchemy 2.0 and psycopg 3, add Alembic migrations, prevent double payment under concurrency, and run integration tests against PostgreSQL.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html" aria-current="page">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+<article class="project" data-project="p3" style="--c:#7B3FA0">
+  <header class="day-head">
+    <p class="day-where"><a href="index.html">Practice projects</a></p>
+    <h1><span class="day-n">Project 3 · day 3</span> Persist orderflow in PostgreSQL</h1>
+    <p class="lede">Replace the fake repository with SQLAlchemy 2.0 and psycopg 3, add Alembic migrations, prevent double payment under concurrency, and run integration tests against PostgreSQL.</p>
+    <div class="facts"><span class="fact">Core</span><a class="fact" href="../index.html#day3">Day 3: PostgreSQL from Python</a><span class="fact">3–4 h</span></div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>PostgreSQL 17</li><li>SQLAlchemy 2.0</li><li>psycopg 3</li><li>Alembic</li><li>Pytest</li><li>Testcontainers</li></ul></div>
+  </header>
+  <div class="prose"><h2 id="scenario">Scenario</h2>
+<p>Orders must survive restarts, and the finance team has already seen a double-payment bug in another system. Your persistence layer has to be correct under concurrent requests, and schema changes must be reviewable.</p>
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li>SQLAlchemy models for <code>orders</code> and <code>order_items</code> with <code>timestamptz</code>, <code>numeric(12,2)</code>, check constraints and the <code>(customer_id, created_at)</code> index.</li>
+<li><code>SqlOrders</code> implementing the same <code>OrderRepository</code> Protocol; the API’s <code>get_repo</code> switches to it.</li>
+<li>Alembic manages the schema from the first table; <code>alembic check</code> passes.</li>
+<li>Paying an order locks the row (or uses a conditional update) so two concurrent pays give one 200 and one 409.</li>
+<li>An <code>Idempotency-Key</code> header on <code>POST /orders</code> backed by a unique column.</li>
+<li>Integration tests against PostgreSQL with a transaction rolled back after each test.</li>
+</ul>
+<h2 id="milestones">Milestones</h2>
+<ol>
+<li>Start PostgreSQL in Docker; models and repository; switch the API.</li>
+<li>Alembic init, first migration, <code>upgrade</code>/<code>downgrade</code> round trip.</li>
+<li>Integration fixtures and repository tests marked <code>integration</code>.</li>
+<li>Concurrency: implement and prove the double-pay protection.</li>
+<li>Idempotency key, including the concurrent-retry case.</li>
+<li>A second migration (<code>paid_at</code> with a concurrent index) written to be safe on a large table.</li>
+</ol>
+<h2 id="acceptance-criteria">Acceptance criteria</h2>
+<ul>
+<li class="task"><label><input type="checkbox" data-task="0"> <span><code>uv run pytest -m integration</code> passes against a fresh database created only by migrations.</span></label></li>
+<li class="task"><label><input type="checkbox" data-task="1"> <span>Listing a page of 20 orders with items runs exactly 2 SQL queries (asserted in a test with an event listener or by counting <code>echo</code> output).</span></label></li>
+<li class="task"><label><input type="checkbox" data-task="2"> <span>A test fires two pay requests at once (threads) and gets exactly one 200 and one 409.</span></label></li>
+<li class="task"><label><input type="checkbox" data-task="3"> <span>Two <code>POST /orders</code> with the same idempotency key create one row; the second returns 200 with the same ID.</span></label></li>
+<li class="task"><label><input type="checkbox" data-task="4"> <span><code>alembic downgrade base &amp;&amp; alembic upgrade head</code> works.</span></label></li>
+<li class="task"><label><input type="checkbox" data-task="5"> <span><code>EXPLAIN ANALYZE</code> for the customer listing shows an index scan (paste it in the README).</span></label></li>
+</ul>
+<h2 id="stretch-goals">Stretch goals</h2>
+<ul>
+<li>Async variant of the repository with <code>AsyncSession</code>, used by an async endpoint.</li>
+<li>Optimistic locking with <code>version_id_col</code> and a 409 on <code>StaleDataError</code>.</li>
+<li>Keyset pagination in SQL with a composite <code>(created_at, id)</code> comparison.</li>
+</ul>
+<h2 id="hints">Hints</h2>
+<p>To count queries, attach a listener: <code>event.listen(engine, &quot;before_cursor_execute&quot;, counter)</code>. For the concurrent-pay test, use <code>concurrent.futures.ThreadPoolExecutor</code> with two workers calling the API through <code>TestClient</code> (each request gets its own session).</p>
+</div>
+  <nav class="pager" aria-label="Previous lesson and next day"><a class="prev" href="../lessons/l09.html"><span>Back to lesson 9</span>Migrations with Alembic and tests against a real database</a><a class="next" href="../lessons/l10.html"><span>Next: day 4, lesson 10</span>Docker images for Python services</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

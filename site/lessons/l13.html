@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 13: Amazon SQS from Python | Backend in 7</title>
+<meta name="description" content="Standard and FIFO queues, the receive, process, delete cycle, visibility timeouts, long polling, dead-letter queues and redrive, with boto3 and tests in moto.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#D9578E" data-lesson-page="13">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class="on"></span><span class=""></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day5">Day 5: SQS, Kafka and events</a> · lesson 1 of 3</p>
+    <h1><span class="day-n">Lesson 13</span> Amazon SQS from Python</h1>
+    <p class="lede">Standard and FIFO queues, the receive, process, delete cycle, visibility timeouts, long polling, dead-letter queues and redrive, with boto3 and tests in moto.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p5.html">Builds towards project 5</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Amazon SQS</li><li>boto3</li><li>dead-letter queues</li><li>long polling</li><li>moto</li></ul></div>
+  </header>
+  <figure class="video" id="video">
+  <video controls preload="none" playsinline poster="../videos/v5.jpg" src="../videos/v5.mp4"></video>
+  <figcaption><strong>Queues, streams and the outbox</strong> <span class="dur">1:50</span></figcaption>
+  <details class="transcript"><summary>Read the transcript</summary><p>Slow and failure-prone work moves off the request path. Here&#x27;s how to do it without losing anything.</p><p>The API sends a message and answers the customer straight away.</p><p>Receiving hides the message for the visibility timeout. It isn&#x27;t gone yet.</p><p>Only an explicit delete removes it. Crash first, and it comes back: delivery is at least once.</p><p>After too many failed attempts it moves to a dead-letter queue. Alarm whenever that queue isn&#x27;t empty.</p><p>Records with the same key land on the same partition, so one order&#x27;s events stay in order.</p><p>In a consumer group, each partition goes to one consumer. More partitions allow more consumers.</p><p>Each group commits its own offsets, so other groups read independently, and you can rewind to replay.</p><p>The API writes the order and its event in one transaction. Both are saved, or neither.</p><p>A relay publishes unsent events, then marks them sent. A crash in between means a duplicate, never a loss.</p><p>The worker records each message ID in the same transaction as its work, so duplicates are skipped.</p><p>SQS hands out jobs. Kafka keeps a history that anyone can read.</p><p>Several independent consumers come built in with Kafka.</p><p>Both can keep one entity&#x27;s events in order.</p><p>A good default: SQS for jobs, Kafka for events that many systems care about.</p></details>
+</figure>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>“SQS/Kafka” in the job post means work is split between an API that answers fast and workers that do the slow or failure-prone parts: generating invoices, calling payment providers, syncing to other systems. You need to know exactly what SQS guarantees (and doesn’t), because most messaging bugs come from assuming exactly-once delivery or forgetting what happens when a worker crashes halfway through.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>At-least-once delivery.</strong> A standard queue may deliver a message more than once and not always in order. Your consumer must be <strong>idempotent</strong> (lesson 15).</li>
+<li><strong>Receive, process, delete.</strong> Receiving a message doesn’t remove it. It becomes invisible for the <strong>visibility timeout</strong> (default 30 seconds, up to 12 hours). Delete it when you’re done; if you don’t (a crash or an exception), it reappears and someone else gets it.</li>
+<li><strong>Long polling:</strong> <code>WaitTimeSeconds</code> up to 20 makes <code>ReceiveMessage</code> wait for messages instead of returning empty, which cuts cost and latency.</li>
+<li><strong>Dead-letter queue (DLQ):</strong> a redrive policy with <code>maxReceiveCount</code> moves a message that keeps failing to another queue, so one poison message can’t block or loop forever. You inspect, fix, then <strong>redrive</strong> it back.</li>
+<li><strong>FIFO queues</strong> (names end in <code>.fifo</code>) keep order within a <code>MessageGroupId</code> and drop duplicates sent with the same <code>MessageDeduplicationId</code> within 5 minutes. Throughput per group is limited, and one stuck message blocks its group.</li>
+<li><strong>Limits worth remembering:</strong> messages up to 1 MiB (raised from 256 KiB in August 2025), batches of 10, retention from 1 minute to 14 days (default 4 days), delivery delay up to 15 minutes.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Standard</th>
+<th>FIFO</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Delivery</td>
+<td>At least once</td>
+<td>Exactly-once <em>processing</em> within the 5-minute dedup window</td>
+</tr>
+<tr>
+<td>Order</td>
+<td>Best effort</td>
+<td>Strict within a message group</td>
+</tr>
+<tr>
+<td>Throughput</td>
+<td>Nearly unlimited</td>
+<td>Lower per queue; high-throughput mode raises it</td>
+</tr>
+<tr>
+<td>Use for</td>
+<td>Most background jobs</td>
+<td>Per-entity sequences where order matters (one order’s events)</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="tutorial-publish-and-consume-with-boto3">Tutorial: publish and consume with boto3</h2>
+<pre><code class="language-python"># src/orderflow/events.py
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field
+
+EventType = Literal[&quot;order.created&quot;, &quot;order.paid&quot;, &quot;order.cancelled&quot;, &quot;order.shipped&quot;]
+
+
+class OrderEvent(BaseModel):
+    id: UUID = Field(default_factory=uuid4)          # consumers deduplicate on this
+    type: EventType
+    occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    version: int = 1                                 # bump when the shape changes
+    order_id: UUID
+    data: dict[str, Any] = Field(default_factory=dict)
+</code></pre>
+<pre><code class="language-python"># src/orderflow/sqs.py
+from mypy_boto3_sqs import SQSClient
+
+from orderflow.events import OrderEvent
+
+
+def publish(sqs: SQSClient, queue_url: str, event: OrderEvent) -&gt; str:
+    response = sqs.send_message(
+        QueueUrl=queue_url,
+        MessageBody=event.model_dump_json(),
+        MessageAttributes={&quot;type&quot;: {&quot;DataType&quot;: &quot;String&quot;, &quot;StringValue&quot;: event.type}},
+    )
+    return response[&quot;MessageId&quot;]
+</code></pre>
+<p>The worker loop, replacing the placeholder from lesson 12:</p>
+<pre><code class="language-python"># src/orderflow/worker.py
+import logging
+import signal
+import threading
+
+import boto3
+from pydantic import ValidationError
+
+from orderflow.events import OrderEvent
+from orderflow.handlers import handle_event        # your business logic: OrderEvent -&gt; None
+from orderflow.logging_setup import configure_logging
+from orderflow.settings import get_settings
+
+log = logging.getLogger(&quot;orderflow.worker&quot;)
+stop = threading.Event()
+
+
+def main() -&gt; None:
+    configure_logging()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    sqs = boto3.client(&quot;sqs&quot;)
+    queue_url = sqs.get_queue_url(QueueName=get_settings().events_queue)[&quot;QueueUrl&quot;]
+
+    while not stop.is_set():
+        response = sqs.receive_message(
+            QueueUrl=queue_url,
+            MaxNumberOfMessages=10,
+            WaitTimeSeconds=20,                     # long polling
+            VisibilityTimeout=60,                   # longer than the slowest message takes
+            MessageSystemAttributeNames=[&quot;ApproximateReceiveCount&quot;],
+        )
+        for message in response.get(&quot;Messages&quot;, []):
+            message_id = message[&quot;MessageId&quot;]
+            try:
+                handle_event(OrderEvent.model_validate_json(message[&quot;Body&quot;]))
+            except ValidationError:
+                log.exception(&quot;malformed message&quot;, extra={&quot;message_id&quot;: message_id})
+                continue                            # retries won't fix it; it'll reach the DLQ
+            except Exception:
+                log.exception(&quot;handler failed&quot;, extra={&quot;message_id&quot;: message_id})
+                continue                            # becomes visible again after the timeout
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=message[&quot;ReceiptHandle&quot;])
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+<p>What happens to a message that fails three times with <code>maxReceiveCount = 3</code>: it’s received, not deleted, reappears 60 seconds later, fails again, and on the fourth receive attempt SQS moves it to the DLQ instead. Set the visibility timeout above your worst-case processing time; for a long job, extend it while you work with <code>change_message_visibility</code>.</p>
+<p>On shutdown: <code>SIGTERM</code> sets <code>stop</code>, the current <code>receive_message</code> returns within 20 seconds, the batch finishes, and the loop ends. Set the ECS <code>stopTimeout</code> comfortably above 20 seconds plus one batch of work.</p>
+<h3 id="fifo-ordering-per-order">FIFO: ordering per order</h3>
+<pre><code class="language-python">sqs.send_message(
+    QueueUrl=fifo_url,                           # ...orderflow-events.fifo
+    MessageBody=event.model_dump_json(),
+    MessageGroupId=str(event.order_id),           # events for one order stay in order
+    MessageDeduplicationId=str(event.id),         # resends of the same event are dropped
+)
+</code></pre>
+<h3 id="testing-with-moto">Testing with moto</h3>
+<pre><code class="language-python"># tests/test_sqs.py
+from uuid import uuid4
+
+import boto3
+from moto import mock_aws
+
+from orderflow.events import OrderEvent
+from orderflow.sqs import publish
+
+
+@mock_aws
+def test_publish_puts_the_event_on_the_queue() -&gt; None:
+    sqs = boto3.client(&quot;sqs&quot;, region_name=&quot;ap-southeast-2&quot;)
+    url = sqs.create_queue(QueueName=&quot;test-events&quot;)[&quot;QueueUrl&quot;]
+    event = OrderEvent(type=&quot;order.paid&quot;, order_id=uuid4())
+
+    publish(sqs, url, event)
+
+    [message] = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=1)[&quot;Messages&quot;]
+    assert OrderEvent.model_validate_json(message[&quot;Body&quot;]).id == event.id
+</code></pre>
+<p><code>mock_aws</code> patches boto3 inside the test, so nothing touches real AWS. <code>uv add --dev &quot;moto[sqs,s3]&quot;</code>.</p>
+<h3 id="redriving-from-the-dlq">Redriving from the DLQ</h3>
+<p>After fixing a bug, move the failed messages back to the queue they came from:</p>
+<pre><code class="language-bash">aws sqs start-message-move-task --source-arn arn:aws:sqs:ap-southeast-2:123456789012:orderflow-events-dlq
+aws sqs list-message-move-tasks --source-arn arn:aws:sqs:ap-southeast-2:123456789012:orderflow-events-dlq
+</code></pre>
+<h3 id="other-ways-to-consume-sqs">Other ways to consume SQS</h3>
+<ul>
+<li><strong>Lambda event source mapping:</strong> AWS polls the queue and invokes a function with batches. Return <code>batchItemFailures</code> so only failed messages are retried, not the whole batch.</li>
+<li><strong>SNS fan-out:</strong> publish once to an SNS topic with several SQS queues subscribed, so each consumer team has its own queue and DLQ.</li>
+<li><strong>EventBridge</strong> routes events by content rules to many targets, including SQS.</li>
+</ul>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>The two alarms every SQS consumer needs: messages visible in the DLQ greater than zero, and <code>ApproximateAgeOfOldestMessage</code> on the main queue above what the business tolerates (say 5 minutes). The first says something is failing; the second says workers can’t keep up or have stopped.</p>
+</blockquote>
+<h2 id="hands-on-lab-60-min">Hands-on lab (60 min)</h2>
+<ol>
+<li>With the Compose stack running, write <code>events.py</code>, <code>sqs.py</code> and a <code>handlers.py</code> that logs the event. Publish an <code>order.created</code> event from the API’s create endpoint.</li>
+<li>Run the worker and watch it log events, then <code>docker compose logs -f worker</code>.</li>
+<li>Make the handler raise for one specific order ID. Create that order and watch the message get received three times, then appear in the DLQ (<code>aws sqs receive-message --queue-url .../orderflow-events-dlq</code> against the emulator).</li>
+<li>Remove the bug and redrive the message (against real AWS the move-task command works; with the emulator, receive from the DLQ and re-send in a short script).</li>
+<li>Write the moto test above and a test that a malformed body isn’t deleted.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l13" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>A worker receives a message, then crashes before deleting it. What happens?</legend>
+<label class="opt"><input type="radio" name="l13-q1" value="0"><span>The message is lost</span></label>
+<label class="opt"><input type="radio" name="l13-q1" value="1"><span>It becomes visible again when the visibility timeout ends, and another receive gets it</span></label>
+<label class="opt"><input type="radio" name="l13-q1" value="2"><span>SQS deletes it after 30 seconds</span></label>
+<label class="opt"><input type="radio" name="l13-q1" value="3"><span>It moves straight to the dead-letter queue</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Receiving hides a message; only <code>DeleteMessage</code> removes it. That’s why delivery is at least once.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>Processing a message sometimes takes 3 minutes, and the visibility timeout is 30 seconds. What goes wrong?</legend>
+<label class="opt"><input type="radio" name="l13-q2" value="0"><span>Nothing; SQS waits for the delete</span></label>
+<label class="opt"><input type="radio" name="l13-q2" value="1"><span>The message reappears while it’s still being processed, so another worker processes it too</span></label>
+<label class="opt"><input type="radio" name="l13-q2" value="2"><span>The message is moved to the DLQ immediately</span></label>
+<label class="opt"><input type="radio" name="l13-q2" value="3"><span>SQS throttles the worker</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Set the timeout above the worst case, or extend it with <code>ChangeMessageVisibility</code> during long work.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>What does <code>WaitTimeSeconds=20</code> on <code>ReceiveMessage</code> do?</legend>
+<label class="opt"><input type="radio" name="l13-q3" value="0"><span>Delays every message by 20 seconds</span></label>
+<label class="opt"><input type="radio" name="l13-q3" value="1"><span>Long polling: waits up to 20 seconds for messages before returning, reducing empty responses and cost</span></label>
+<label class="opt"><input type="radio" name="l13-q3" value="2"><span>Sets the visibility timeout to 20 seconds</span></label>
+<label class="opt"><input type="radio" name="l13-q3" value="3"><span>Deletes messages older than 20 seconds</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Short polling returns immediately, often empty. Long polling is almost always what you want.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Events for one order must be processed in order, and other orders can run in parallel. Which SQS setup fits?</legend>
+<label class="opt"><input type="radio" name="l13-q4" value="0"><span>A standard queue with one worker</span></label>
+<label class="opt"><input type="radio" name="l13-q4" value="1"><span>A FIFO queue with <code>MessageGroupId</code> set to the order ID</span></label>
+<label class="opt"><input type="radio" name="l13-q4" value="2"><span>A standard queue with <code>DelaySeconds</code></span></label>
+<label class="opt"><input type="radio" name="l13-q4" value="3"><span>One queue per order</span></label>
+<p class="why" hidden><strong class="verdict"></strong> FIFO keeps order within a group and runs different groups in parallel.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html" target="_blank" rel="noopener">Amazon SQS visibility timeout</a></li>
+<li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html" target="_blank" rel="noopener">Dead-letter queues and redrive</a></li>
+<li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html" target="_blank" rel="noopener">SQS message quotas</a></li>
+<li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html" target="_blank" rel="noopener">FIFO queues</a></li>
+<li><a href="https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/sqs.html" target="_blank" rel="noopener">boto3 SQS client</a></li>
+<li><a href="https://docs.getmoto.org/en/latest/" target="_blank" rel="noopener">moto</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 13 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d5-messaging.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l12.html"><span>Previous: lesson 12</span>Config, logs, health checks and a CI pipeline</a><a class="next" href="l14.html"><span>Next: lesson 14</span>Kafka for Python developers</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

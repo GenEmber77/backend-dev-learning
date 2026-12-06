@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 8: SQLAlchemy 2.0 and psycopg 3 | Backend in 7</title>
+<meta name="description" content="Typed ORM models, sessions and transactions, a repository behind the Protocol from day 1, avoiding N+1 queries, connection pools, async sessions and plain SQL with psycopg.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#7B3FA0" data-lesson-page="8">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class="on"></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day3">Day 3: PostgreSQL from Python</a> · lesson 2 of 3</p>
+    <h1><span class="day-n">Lesson 8</span> SQLAlchemy 2.0 and psycopg 3</h1>
+    <p class="lede">Typed ORM models, sessions and transactions, a repository behind the Protocol from day 1, avoiding N+1 queries, connection pools, async sessions and plain SQL with psycopg.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p3.html">Builds towards project 3</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>SQLAlchemy 2.0</li><li>psycopg 3</li><li>sessions</li><li>connection pooling</li><li>selectinload</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l07.html#video">lesson 7</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>Most Python services talk to PostgreSQL through SQLAlchemy, and version 2.0 changed the style: typed <code>Mapped[...]</code> models and <code>select()</code> everywhere. Code reviews will flag 1.x-style <code>session.query()</code> in new code, sessions held across requests, and lazy loading in loops.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Engine:</strong> one per process. Owns the <strong>connection pool</strong>.</li>
+<li><strong>Session:</strong> a unit of work. It tracks objects you load or add, and flushes changes as SQL when you <code>commit()</code> (or before a query that needs them). One session per request or per message, never shared between threads.</li>
+<li><strong>Driver URL:</strong> <code>postgresql+psycopg://user:pass@host:5432/db</code> uses psycopg 3 (<code>uv add &quot;sqlalchemy&gt;=2&quot; &quot;psycopg[binary]&quot;</code>).</li>
+<li><strong>Typed models:</strong> <code>Mapped[int]</code> is <code>NOT NULL</code>, <code>Mapped[int | None]</code> is nullable. Mypy understands them without a plugin.</li>
+<li><strong>Loading strategy:</strong> relationships load lazily by default, which causes <strong>N+1 queries</strong> when you loop. Use <code>selectinload()</code> (one extra query for all children) or <code>joinedload()</code> (a join).</li>
+<li><strong>Pool size matters:</strong> connections = processes × (<code>pool_size</code> + <code>max_overflow</code>). RDS instances have a <code>max_connections</code> limit that many containers can exhaust; RDS Proxy or PgBouncer helps.</li>
+</ul>
+<h2 id="tutorial-the-database-layer">Tutorial: the database layer</h2>
+<pre><code class="language-python"># src/orderflow/db.py
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class OrderRow(Base):
+    __tablename__ = &quot;orders&quot;
+    __table_args__ = (Index(&quot;orders_customer_created_idx&quot;, &quot;customer_id&quot;, &quot;created_at&quot;),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default=&quot;pending&quot;)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    items: Mapped[list[ItemRow]] = relationship(
+        back_populates=&quot;order&quot;, cascade=&quot;all, delete-orphan&quot;, order_by=&quot;ItemRow.line_no&quot;
+    )
+
+
+class ItemRow(Base):
+    __tablename__ = &quot;order_items&quot;
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(&quot;orders.id&quot;, ondelete=&quot;CASCADE&quot;), primary_key=True
+    )
+    line_no: Mapped[int] = mapped_column(primary_key=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    quantity: Mapped[int]
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    order: Mapped[OrderRow] = relationship(back_populates=&quot;items&quot;)
+</code></pre>
+<p>One trap in that model: a bare <code>Mapped[datetime]</code> maps to <code>timestamp</code> <strong>without</strong> time zone. Always write <code>DateTime(timezone=True)</code>.</p>
+<h3 id="a-repository-that-satisfies-the-day-1-protocol">A repository that satisfies the day 1 Protocol</h3>
+<pre><code class="language-python"># src/orderflow/sql_repository.py
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from orderflow.db import ItemRow, OrderRow
+from orderflow.domain import LineItem, Money, Order, Status
+
+
+def to_domain(row: OrderRow) -&gt; Order:
+    return Order(
+        id=row.id,
+        customer_id=row.customer_id,
+        status=Status(row.status),
+        created_at=row.created_at,
+        items=[LineItem(i.sku, i.quantity, Money(i.unit_price)) for i in row.items],
+    )
+
+
+class SqlOrders:
+    def __init__(self, session: Session) -&gt; None:
+        self.session = session
+
+    def get(self, order_id: uuid.UUID) -&gt; Order | None:
+        row = self.session.get(OrderRow, order_id, options=[selectinload(OrderRow.items)])
+        return to_domain(row) if row else None
+
+    def add(self, order: Order) -&gt; None:
+        row = self.session.get(OrderRow, order.id)
+        if row is None:
+            row = OrderRow(id=order.id, customer_id=order.customer_id, created_at=order.created_at)
+            row.items = [
+                ItemRow(line_no=n, sku=i.sku, quantity=i.quantity, unit_price=i.unit_price.amount)
+                for n, i in enumerate(order.items, start=1)
+            ]
+            self.session.add(row)
+        row.status = order.status.value
+        row.total = order.total().amount
+
+    def list_for_customer(self, customer_id: str, limit: int = 20) -&gt; list[Order]:
+        stmt = (
+            select(OrderRow)
+            .where(OrderRow.customer_id == customer_id)
+            .order_by(OrderRow.created_at.desc())
+            .limit(limit)
+            .options(selectinload(OrderRow.items))   # 2 queries in total, not 1 + N
+        )
+        return [to_domain(row) for row in self.session.scalars(stmt)]
+</code></pre>
+<p>The repository never commits. The caller owns the transaction, so one request can change several things atomically.</p>
+<h3 id="wiring-it-into-fastapi">Wiring it into FastAPI</h3>
+<pre><code class="language-python"># src/orderflow/database.py
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from orderflow.settings import get_settings
+
+engine = create_engine(
+    get_settings().database_url,
+    pool_size=5,            # steady connections per process
+    max_overflow=5,         # extra connections under bursts
+    pool_pre_ping=True,     # replace connections the server closed (RDS failover, idle timeouts)
+    pool_recycle=1800,
+)
+SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+
+def get_session() -&gt; Iterator[Session]:
+    with SessionLocal() as session:   # closes the session and rolls back anything uncommitted
+        yield session
+
+
+DbSession = Annotated[Session, Depends(get_session)]
+</code></pre>
+<pre><code class="language-python">@app.post(&quot;/orders&quot;, status_code=201)
+def create_order(body: OrderIn, session: DbSession) -&gt; OrderOut:
+    order = Order(customer_id=body.customer_id,
+                  items=[LineItem(i.sku, i.quantity, Money(i.unit_price)) for i in body.items])
+    SqlOrders(session).add(order)
+    session.commit()                  # commit before answering, so a 201 means &quot;saved&quot;
+    return OrderOut.from_domain(order)
+</code></pre>
+<p>Commit explicitly in the handler (or a service function) rather than in the dependency’s teardown: if the commit fails, the client gets an error instead of a 201 for data that was never saved.</p>
+<h3 id="spotting-n-1">Spotting N+1</h3>
+<p>Create the engine with <code>echo=True</code> in development, then list 20 orders and touch <code>row.items</code> in a loop without <code>selectinload</code>: you’ll see one <code>SELECT</code> for orders and twenty for items. With <code>selectinload</code> it’s two queries, whatever the page size.</p>
+<h3 id="concurrency-with-the-orm">Concurrency with the ORM</h3>
+<p>For the “pay” transition, lock the row so two requests can’t race:</p>
+<pre><code class="language-python">row = session.scalars(
+    select(OrderRow).where(OrderRow.id == order_id).with_for_update()
+).one_or_none()
+</code></pre>
+<p>SQLAlchemy also supports optimistic locking with a <code>version_id_col</code> in <code>__mapper_args__</code>; a stale update then raises <code>StaleDataError</code>, which you’d map to 409.</p>
+<h3 id="async-sessions">Async sessions</h3>
+<pre><code class="language-python">from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+async_engine = create_async_engine(&quot;postgresql+psycopg://app:dev@localhost:5432/orderflow&quot;)
+AsyncSessionLocal = async_sessionmaker(async_engine, expire_on_commit=False)
+
+
+async def latest(customer_id: str) -&gt; list[OrderRow]:
+    async with AsyncSessionLocal() as session:
+        result = await session.scalars(
+            select(OrderRow).where(OrderRow.customer_id == customer_id)
+            .options(selectinload(OrderRow.items)).limit(20)
+        )
+        return list(result)
+</code></pre>
+<p>In async code a lazy load can’t run implicitly and raises <code>MissingGreenlet</code>. Eager-load what you need, every time.</p>
+<h3 id="plain-sql-with-psycopg-3">Plain SQL with psycopg 3</h3>
+<p>For reports or bulk work, skip the ORM:</p>
+<pre><code class="language-python">import psycopg
+from psycopg.rows import dict_row
+
+with psycopg.connect(&quot;postgresql://app:dev@localhost:5432/orderflow&quot;, row_factory=dict_row) as conn:
+    rows = conn.execute(
+        &quot;SELECT status, count(*) AS n, sum(total) AS revenue FROM orders &quot;
+        &quot;WHERE created_at &gt;= %s GROUP BY status&quot;,
+        (since,),
+    ).fetchall()
+# leaving the &quot;with&quot; block commits (or rolls back on an exception) and closes the connection
+</code></pre>
+<p>Always pass values as parameters (<code>%s</code> with a tuple). Never build SQL with f-strings: that’s how SQL injection happens. psycopg sends the values separately from the SQL text.</p>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>Most connection-pool incidents look like “the API got slow, then started returning 500s” with <code>QueuePool limit of size 5 overflow 5 reached</code> in the logs. Causes: a slow query holding connections, a session left open across an external HTTP call, or more containers than the database’s <code>max_connections</code> allows.</p>
+</blockquote>
+<h2 id="hands-on-lab-60-min">Hands-on lab (60 min)</h2>
+<ol>
+<li><code>uv add &quot;sqlalchemy&gt;=2&quot; &quot;psycopg[binary]&quot;</code>, write <code>db.py</code> and <code>sql_repository.py</code>, and create the tables with <code>Base.metadata.create_all(engine)</code> for now (tomorrow’s migrations replace this).</li>
+<li>Switch the FastAPI app’s <code>get_repo</code> to use <code>SqlOrders(session)</code> and run your day 2 API tests against PostgreSQL. Which tests needed changing?</li>
+<li>Turn on <code>echo=True</code>, remove <code>selectinload</code> from <code>list_for_customer</code>, and count the queries for a page of 20. Put it back.</li>
+<li>Implement <code>pay</code> with <code>with_for_update()</code> and prove with two threads (or two psql sessions plus the API) that a double payment returns 409.</li>
+<li>Write the revenue report with psycopg and compare it to the same query through SQLAlchemy’s <code>select(func.count(), func.sum(...))</code>.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l8" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>How should sessions be scoped in a web service?</legend>
+<label class="opt"><input type="radio" name="l8-q1" value="0"><span>One global session shared by all requests</span></label>
+<label class="opt"><input type="radio" name="l8-q1" value="1"><span>One session per request (or per message), closed when the request ends</span></label>
+<label class="opt"><input type="radio" name="l8-q1" value="2"><span>One session per database table</span></label>
+<label class="opt"><input type="radio" name="l8-q1" value="3"><span>One session per thread, kept for the life of the process</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Sessions track state and hold a connection while in a transaction. Per-request sessions keep requests isolated.</p>
+</fieldset>
+<fieldset class="q" data-answer="2">
+<legend><span class="q-num">Question 2 of 4</span>A page lists 50 orders and shows each order’s items. With default lazy loading, how many queries run?</legend>
+<label class="opt"><input type="radio" name="l8-q2" value="0"><span>1</span></label>
+<label class="opt"><input type="radio" name="l8-q2" value="1"><span>2</span></label>
+<label class="opt"><input type="radio" name="l8-q2" value="2"><span>51: one for the orders and one per order for its items</span></label>
+<label class="opt"><input type="radio" name="l8-q2" value="3"><span>50</span></label>
+<p class="why" hidden><strong class="verdict"></strong> That’s the N+1 problem. <code>selectinload</code> makes it 2 queries.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>What does <code>pool_pre_ping=True</code> do?</legend>
+<label class="opt"><input type="radio" name="l8-q3" value="0"><span>Pings the database every second</span></label>
+<label class="opt"><input type="radio" name="l8-q3" value="1"><span>Tests a pooled connection before use and replaces it if the server closed it</span></label>
+<label class="opt"><input type="radio" name="l8-q3" value="2"><span>Opens all connections at startup</span></label>
+<label class="opt"><input type="radio" name="l8-q3" value="3"><span>Retries failed queries</span></label>
+<p class="why" hidden><strong class="verdict"></strong> It avoids errors after failovers or idle-connection timeouts, at the cost of a tiny check per checkout.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why commit inside the handler instead of in the dependency’s cleanup code?</legend>
+<label class="opt"><input type="radio" name="l8-q4" value="0"><span>Dependencies can’t run SQL</span></label>
+<label class="opt"><input type="radio" name="l8-q4" value="1"><span>So a failed commit becomes an error response, rather than the client receiving a success for data that was never saved</span></label>
+<label class="opt"><input type="radio" name="l8-q4" value="2"><span>Commits are faster in handlers</span></label>
+<label class="opt"><input type="radio" name="l8-q4" value="3"><span>FastAPI forbids yield dependencies</span></label>
+<p class="why" hidden><strong class="verdict"></strong> The client should only see 201 once the data is durable.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.sqlalchemy.org/en/20/tutorial/" target="_blank" rel="noopener">SQLAlchemy 2.0 unified tutorial</a></li>
+<li><a href="https://docs.sqlalchemy.org/en/20/orm/declarative_tables.html" target="_blank" rel="noopener">ORM declarative mapping with Mapped</a></li>
+<li><a href="https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html" target="_blank" rel="noopener">Relationship loading techniques</a></li>
+<li><a href="https://docs.sqlalchemy.org/en/20/core/pooling.html" target="_blank" rel="noopener">Connection pooling</a></li>
+<li><a href="https://www.psycopg.org/psycopg3/docs/basic/params.html" target="_blank" rel="noopener">psycopg 3: passing parameters</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 8 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d3-postgres.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l07.html"><span>Previous: lesson 7</span>PostgreSQL essentials for application developers</a><a class="next" href="l09.html"><span>Next: lesson 9</span>Migrations with Alembic and tests against a real database</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

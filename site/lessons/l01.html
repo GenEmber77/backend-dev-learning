@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 1: Modern Python for backend engineers | Backend in 7</title>
+<meta name="description" content="Set up a project the way current Python teams do, with uv, pyproject.toml and a src layout, then the language features and traps that matter in a service.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#2F6DB5" data-lesson-page="1">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class="on"></span><span class=""></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day1">Day 1: Python, types and tests</a> · lesson 1 of 3</p>
+    <h1><span class="day-n">Lesson 1</span> Modern Python for backend engineers</h1>
+    <p class="lede">Set up a project the way current Python teams do, with uv, pyproject.toml and a src layout, then the language features and traps that matter in a service.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p1.html">Builds towards project 1</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Python 3.13+</li><li>uv</li><li>pyproject.toml</li><li>ruff</li><li>dataclasses</li><li>Decimal</li></ul></div>
+  </header>
+  <figure class="video" id="video">
+  <video controls preload="none" playsinline poster="../videos/v1.jpg" src="../videos/v1.mp4"></video>
+  <figcaption><strong>Python that&#x27;s safe to change</strong> <span class="dur">1:28</span></figcaption>
+  <details class="transcript"><summary>Read the transcript</summary><p>Day one: the habits every Python backend team expects from a new engineer.</p><p>One pyproject.toml describes the project, and uv.lock pins every version, so every machine installs the same thing.</p><p>Ruff keeps style arguments and common bugs out of code review.</p><p>Mypy in strict mode finds None errors and wrong types before the code ever runs.</p><p>Pytest checks behaviour, with fixtures for setup and parametrize for many cases.</p><p>CI runs all three on every push, so the main branch stays green.</p><p>Money in binary floats drifts by cents. Use Decimal, built from strings.</p><p>A list or dict default is created once and shared by every call.</p><p>Keep every timestamp timezone-aware, in UTC, and store it as timestamptz.</p><p>Threads help while waiting on I/O, not for CPU-heavy Python code.</p><p>Data from outside is untyped. Validate it once, at the boundary.</p><p>Everything inside is then typed, and Mypy keeps it that way through every refactor.</p><p>Fast domain tests, well-scoped fixtures, fakes instead of mocks, and a few tests against real infrastructure.</p></details>
+</figure>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>The job post says the platform is “primarily built in Python”. On day one in a Python team you’ll be judged on whether your code <em>looks</em> like the rest of the codebase: a proper package layout, locked dependencies, typed dataclasses, context managers, no floats for money. With 19 years behind you, the concepts are familiar. This lesson is about the Python way of expressing them, and the handful of traps that catch engineers who arrive from other languages.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>One file describes the project.</strong> <code>pyproject.toml</code> holds the name, the Python version, runtime dependencies, dev dependencies and the settings for ruff, Mypy and Pytest. Older projects use <code>setup.py</code> and <code>requirements.txt</code>; you’ll still read them, but new work starts from <code>pyproject.toml</code>.</li>
+<li><strong>Virtual environments isolate each project.</strong> A <code>.venv</code> folder holds the interpreter link and the installed packages. Never install project packages into the system Python.</li>
+<li><strong>uv</strong> (from Astral, the makers of ruff) replaces pip, pip-tools, virtualenv and pyenv with one fast tool. It writes a cross-platform <code>uv.lock</code> so every machine and CI run installs exactly the same versions. Poetry and PDM do the same job; the ideas carry over.</li>
+<li><strong>src layout.</strong> Code lives in <code>src/&lt;package&gt;/</code>, tests in <code>tests/</code>. Tests then import the <em>installed</em> package, which catches packaging mistakes that a flat layout hides.</li>
+<li><strong>ruff</strong> is the linter and formatter (it replaces flake8, isort and black in most new projects).</li>
+<li><strong>Which Python?</strong> Python 3.15 is the newest release (October 2026). For a service, use the newest version that all your libraries publish wheels for; 3.13 is a safe default in late 2026, and AWS base images and Lambda runtimes lag a little behind python.org.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Job</th>
+<th>Command you’ll type most</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>uv</td>
+<td>Python versions, venvs, dependencies, lock file</td>
+<td><code>uv sync</code>, <code>uv add</code>, <code>uv run</code></td>
+</tr>
+<tr>
+<td>ruff</td>
+<td>Lint and format</td>
+<td><code>uv run ruff check --fix .</code> and <code>uv run ruff format .</code></td>
+</tr>
+<tr>
+<td>Mypy</td>
+<td>Static type checking (lesson 2)</td>
+<td><code>uv run mypy</code></td>
+</tr>
+<tr>
+<td>Pytest</td>
+<td>Tests (lesson 3)</td>
+<td><code>uv run pytest</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="tutorial-start-the-orderflow-project">Tutorial: start the orderflow project</h2>
+<p>Through the week you’ll build <strong>orderflow</strong>, a small order service: an API takes orders, stores them in PostgreSQL, publishes events to a queue, and a worker writes invoices to S3. Today it’s a plain Python package.</p>
+<pre><code class="language-bash">curl -LsSf https://astral.sh/uv/install.sh | sh      # or: brew install uv / winget install astral-sh.uv
+uv init --package orderflow &amp;&amp; cd orderflow
+uv python pin 3.13
+uv add --dev pytest pytest-cov mypy ruff
+uv run python -c &quot;import orderflow; print('ok')&quot;
+</code></pre>
+<p><code>uv init --package</code> creates <code>src/orderflow/__init__.py</code> and a <code>pyproject.toml</code> with a build backend, so the package is installed into <code>.venv</code> in editable mode. Add tool settings to the same file:</p>
+<pre><code class="language-toml">[project]
+name = &quot;orderflow&quot;
+version = &quot;0.1.0&quot;
+requires-python = &quot;&gt;=3.13&quot;
+dependencies = []
+
+[dependency-groups]
+dev = [&quot;pytest&quot;, &quot;pytest-cov&quot;, &quot;mypy&quot;, &quot;ruff&quot;]
+
+[tool.ruff]
+line-length = 100
+target-version = &quot;py313&quot;
+
+[tool.ruff.lint]
+select = [&quot;E&quot;, &quot;F&quot;, &quot;I&quot;, &quot;B&quot;, &quot;UP&quot;, &quot;SIM&quot;, &quot;RUF&quot;]   # pyflakes, isort, bugbear, pyupgrade...
+</code></pre>
+<p>Commit <code>uv.lock</code>. CI then runs <code>uv sync --locked</code>, which fails if the lock file is out of date instead of silently resolving new versions.</p>
+<h3 id="the-domain-model">The domain model</h3>
+<pre><code class="language-python"># src/orderflow/domain.py
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
+from uuid import UUID, uuid4
+
+CENT = Decimal(&quot;0.01&quot;)
+
+
+class Status(StrEnum):
+    PENDING = &quot;pending&quot;
+    PAID = &quot;paid&quot;
+    SHIPPED = &quot;shipped&quot;
+    CANCELLED = &quot;cancelled&quot;
+
+
+@dataclass(frozen=True, slots=True)
+class Money:
+    amount: Decimal
+    currency: str = &quot;AUD&quot;
+
+    def __add__(self, other: Money) -&gt; Money:
+        if other.currency != self.currency:
+            raise ValueError(f&quot;cannot add {other.currency} to {self.currency}&quot;)
+        return Money(self.amount + other.amount, self.currency)
+
+    def times(self, quantity: int) -&gt; Money:
+        return Money(self.amount * quantity, self.currency)
+
+    def rounded(self) -&gt; Money:
+        return Money(self.amount.quantize(CENT, rounding=ROUND_HALF_UP), self.currency)
+
+
+@dataclass(frozen=True, slots=True)
+class LineItem:
+    sku: str
+    quantity: int
+    unit_price: Money
+
+    def __post_init__(self) -&gt; None:
+        if self.quantity &lt;= 0:
+            raise ValueError(&quot;quantity must be positive&quot;)
+
+    @property
+    def total(self) -&gt; Money:
+        return self.unit_price.times(self.quantity)
+
+
+@dataclass(slots=True)
+class Order:
+    customer_id: str
+    items: list[LineItem] = field(default_factory=list)
+    status: Status = Status.PENDING
+    id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def total(self) -&gt; Money:
+        return sum((item.total for item in self.items), start=Money(Decimal(&quot;0&quot;))).rounded()
+</code></pre>
+<p>What each choice buys you:</p>
+<ul>
+<li><code>@dataclass(frozen=True, slots=True)</code> gives <code>__init__</code>, <code>__eq__</code> and <code>__repr__</code> for free; <code>frozen</code> makes value objects immutable and hashable, <code>slots</code> saves memory and stops typos like <code>order.stauts = ...</code> from creating a new attribute.</li>
+<li><code>field(default_factory=list)</code> avoids the <strong>mutable default</strong> trap: <code>items: list[LineItem] = []</code> would be rejected by dataclasses, and in a plain function <code>def f(x=[])</code> the same list is shared across every call.</li>
+<li><code>Decimal(&quot;19.99&quot;)</code>, never <code>Decimal(19.99)</code> and never <code>float</code>. <code>0.1 + 0.2 == 0.30000000000000004</code> in binary floating point. Construct Decimals from strings.</li>
+<li><code>datetime.now(UTC)</code> gives an <strong>aware</strong> datetime. <code>datetime.utcnow()</code> returns a naive one and is deprecated; mixing naive and aware datetimes raises <code>TypeError</code> at the worst moment.</li>
+<li><code>StrEnum</code> members compare equal to their string values, so they serialise cleanly to JSON and database columns.</li>
+</ul>
+<h3 id="idioms-you-ll-see-in-every-review">Idioms you’ll see in every review</h3>
+<pre><code class="language-python">from collections.abc import Iterator
+from contextlib import contextmanager
+import logging
+import time
+
+log = logging.getLogger(__name__)          # module-level logger, never print()
+
+
+@contextmanager
+def timed(label: str) -&gt; Iterator[None]:
+    start = time.perf_counter()
+    try:
+        yield
+    finally:                                # runs even if the body raises
+        log.info(&quot;%s took %.1f ms&quot;, label, (time.perf_counter() - start) * 1000)
+
+
+def chunks(items: list[str], size: int) -&gt; Iterator[list[str]]:
+    for i in range(0, len(items), size):    # a generator: lazy, constant memory
+        yield items[i : i + size]
+
+
+class OrderError(Exception):
+    &quot;&quot;&quot;Base class, so callers can catch everything from this package.&quot;&quot;&quot;
+
+
+class InvalidTransition(OrderError):
+    pass
+
+
+def parse_quantity(raw: str) -&gt; int:
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise OrderError(f&quot;bad quantity {raw!r}&quot;) from exc   # keep the original cause
+</code></pre>
+<p>Pattern matching (<code>match</code>) is useful for dispatching on message types, which you’ll do on day 5:</p>
+<pre><code class="language-python">def describe(event: dict[str, object]) -&gt; str:
+    match event:
+        case {&quot;type&quot;: &quot;order.paid&quot;, &quot;order_id&quot;: str(order_id)}:
+            return f&quot;paid {order_id}&quot;
+        case {&quot;type&quot;: &quot;order.cancelled&quot;, &quot;order_id&quot;: str(order_id), &quot;reason&quot;: str(reason)}:
+            return f&quot;cancelled {order_id}: {reason}&quot;
+        case _:
+            return &quot;unknown event&quot;
+</code></pre>
+<h2 id="traps-from-other-languages">Traps from other languages</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Trap</th>
+<th>What happens</th>
+<th>Do this</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>def add(item, bucket=[])</code></td>
+<td>One list shared by every call</td>
+<td>Default to <code>None</code>, or use <code>field(default_factory=list)</code></td>
+</tr>
+<tr>
+<td><code>x is 1000</code></td>
+<td>Identity, not equality; may be <code>False</code></td>
+<td><code>==</code> for values, <code>is</code> only for <code>None</code>, <code>True</code>, <code>False</code> and sentinels</td>
+</tr>
+<tr>
+<td><code>float</code> money</td>
+<td>Rounding errors in totals</td>
+<td><code>Decimal</code> from strings, quantize at the boundary</td>
+</tr>
+<tr>
+<td>Naive <code>datetime</code></td>
+<td>Wrong times across zones, comparison errors</td>
+<td>Aware datetimes in UTC everywhere, <code>timestamptz</code> in Postgres</td>
+</tr>
+<tr>
+<td>Bare <code>except:</code></td>
+<td>Swallows <code>KeyboardInterrupt</code> and bugs</td>
+<td>Catch specific exceptions, log with <code>log.exception</code></td>
+</tr>
+<tr>
+<td>Threads for CPU work</td>
+<td>The GIL lets one thread run Python bytecode at a time</td>
+<td>Processes for CPU-bound work, <code>asyncio</code> or threads for I/O</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>About the GIL.</strong> In the standard CPython build only one thread executes Python bytecode at a time, so threads speed up I/O-bound work (network, disk, database) but not CPU-bound loops. Since 3.13 there’s an optional free-threaded build, but most production services still scale with several processes per container, or more containers, plus <code>asyncio</code> for I/O.</p>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>In a code review, a senior Python engineer looks first at the boundaries: what types cross them, where money and time are converted, where exceptions are caught. Keep the domain module free of frameworks (no FastAPI, no SQLAlchemy imports) so it is fast to test and easy to reuse from the API, the worker and scripts.</p>
+</blockquote>
+<h2 id="hands-on-lab-45-min">Hands-on lab (45 min)</h2>
+<ol>
+<li>Create the project with the commands above and add the <code>domain.py</code> module.</li>
+<li>Add an <code>Order.add_item(item)</code> method that refuses items in a different currency from the existing ones.</li>
+<li>Add <code>Order.pay()</code>, <code>Order.ship()</code> and <code>Order.cancel()</code> that move between states and raise <code>InvalidTransition</code> for anything else (pending → paid → shipped; pending or paid → cancelled).</li>
+<li>Run <code>uv run ruff check --fix . &amp;&amp; uv run ruff format .</code> and read what ruff changed.</li>
+<li>In a Python shell, prove the traps to yourself: <code>0.1 + 0.2</code>, <code>Decimal(0.1)</code> against <code>Decimal(&quot;0.1&quot;)</code>, and a function with a list default called twice.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l1" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>What does <code>uv sync --locked</code> do in CI?</legend>
+<label class="opt"><input type="radio" name="l1-q1" value="0"><span>Upgrades every dependency to its newest version</span></label>
+<label class="opt"><input type="radio" name="l1-q1" value="1"><span>Installs exactly what <code>uv.lock</code> records, and fails if the lock file no longer matches <code>pyproject.toml</code></span></label>
+<label class="opt"><input type="radio" name="l1-q1" value="2"><span>Creates a new lock file from scratch</span></label>
+<label class="opt"><input type="radio" name="l1-q1" value="3"><span>Installs only the development dependencies</span></label>
+<p class="why" hidden><strong class="verdict"></strong> <code>--locked</code> turns a stale lock file into an error, so CI never quietly installs versions nobody reviewed.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>Why is <code>Decimal(&quot;19.99&quot;)</code> preferred over <code>Decimal(19.99)</code>?</legend>
+<label class="opt"><input type="radio" name="l1-q2" value="0"><span>It is faster</span></label>
+<label class="opt"><input type="radio" name="l1-q2" value="1"><span>The float literal 19.99 is already inexact in binary, and <code>Decimal(19.99)</code> copies that error</span></label>
+<label class="opt"><input type="radio" name="l1-q2" value="2"><span><code>Decimal</code> cannot take numbers, only strings</span></label>
+<label class="opt"><input type="radio" name="l1-q2" value="3"><span>They are identical</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Building a Decimal from a float preserves the float’s binary approximation. Build from a string or an integer.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>A dataclass is declared with <code>frozen=True, slots=True</code>. What do you get?</legend>
+<label class="opt"><input type="radio" name="l1-q3" value="0"><span>A mutable class with faster attribute access</span></label>
+<label class="opt"><input type="radio" name="l1-q3" value="1"><span>Immutable, hashable instances with no per-instance <code>__dict__</code></span></label>
+<label class="opt"><input type="radio" name="l1-q3" value="2"><span>A class that can only be created once</span></label>
+<label class="opt"><input type="radio" name="l1-q3" value="3"><span>A class that is automatically validated at runtime</span></label>
+<p class="why" hidden><strong class="verdict"></strong> <code>frozen</code> blocks assignment after <code>__init__</code> and makes instances hashable; <code>slots</code> removes <code>__dict__</code>. Neither validates types at runtime; that is Pydantic’s job.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>A service spends most of its time waiting on PostgreSQL and HTTP calls. What does the GIL mean for it?</legend>
+<label class="opt"><input type="radio" name="l1-q4" value="0"><span>Threads won’t help at all</span></label>
+<label class="opt"><input type="radio" name="l1-q4" value="1"><span>Threads or asyncio still help, because the GIL is released while waiting on I/O</span></label>
+<label class="opt"><input type="radio" name="l1-q4" value="2"><span>It must be rewritten with multiprocessing</span></label>
+<label class="opt"><input type="radio" name="l1-q4" value="3"><span>Python cannot be used for I/O-bound services</span></label>
+<p class="why" hidden><strong class="verdict"></strong> The GIL limits parallel execution of Python bytecode, not waiting. I/O-bound services scale well with asyncio or threads, plus multiple processes.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.astral.sh/uv/guides/projects/" target="_blank" rel="noopener">uv: working on projects</a></li>
+<li><a href="https://packaging.python.org/en/latest/guides/writing-pyproject-toml/" target="_blank" rel="noopener">Writing your pyproject.toml</a></li>
+<li><a href="https://docs.python.org/3/library/dataclasses.html" target="_blank" rel="noopener">dataclasses</a> and <a href="https://docs.python.org/3/library/decimal.html" target="_blank" rel="noopener">decimal</a></li>
+<li><a href="https://docs.astral.sh/ruff/rules/" target="_blank" rel="noopener">Ruff rules</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 1 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d1-python.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><span></span><a class="next" href="l02.html"><span>Next: lesson 2</span>Type hints and Mypy in strict mode</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

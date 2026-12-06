@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 16: Amazon S3 for application developers | Backend in 7</title>
+<meta name="description" content="Buckets, keys and consistency, uploading, streaming and listing with boto3, presigned URLs for direct browser upload and download, locking a bucket down, lifecycle rules, events and tests with moto.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#E8730C" data-lesson-page="16">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class="on"></span><span class=""></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day6">Day 6: S3 and Terraform on AWS</a> · lesson 1 of 3</p>
+    <h1><span class="day-n">Lesson 16</span> Amazon S3 for application developers</h1>
+    <p class="lede">Buckets, keys and consistency, uploading, streaming and listing with boto3, presigned URLs for direct browser upload and download, locking a bucket down, lifecycle rules, events and tests with moto.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p6.html">Builds towards project 6</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Amazon S3</li><li>boto3</li><li>presigned URLs</li><li>bucket policies</li><li>lifecycle rules</li><li>moto</li></ul></div>
+  </header>
+  <figure class="video" id="video">
+  <video controls preload="none" playsinline poster="../videos/v6.jpg" src="../videos/v6.mp4"></video>
+  <figcaption><strong>S3 and Terraform on AWS</strong> <span class="dur">1:34</span></figcaption>
+  <details class="transcript"><summary>Read the transcript</summary><p>The last technical day: storing files properly, and putting everything on AWS from code.</p><p>The API signs a short-lived upload URL, with limits on size and type.</p><p>The browser sends the file straight to S3, so big bodies never touch your containers.</p><p>An S3 event puts a message on SQS, and a worker processes the file.</p><p>State lives in a versioned S3 bucket, locked so two people can&#x27;t apply at once.</p><p>Plan shows exactly what will change. A replaced database means lost data.</p><p>Apply the plan you reviewed.</p><p>And destroy the lab when you&#x27;re done, so nothing keeps billing.</p><p>A load balancer sends traffic to API tasks on ECS Fargate, checking each one&#x27;s health.</p><p>Both services use RDS PostgreSQL. Its password lives in Secrets Manager and is injected at start-up.</p><p>The worker reads SQS and writes invoices to S3, with only the permissions it needs.</p><p>The execution role is for ECS itself, before your code starts.</p><p>The task role is what boto3 uses. Least privilege lives here.</p><p>And the pipeline gets short-lived credentials from GitHub&#x27;s OIDC token, not a stored key.</p></details>
+</figure>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>Almost every backend on AWS stores files in S3: invoices, uploads, exports, data for analytics, and large message payloads that don’t fit in a queue. The things that come up in code reviews and interviews are presigned URLs, keeping buckets private, streaming big objects without loading them into memory, and IAM permissions scoped to a prefix.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Bucket + key = object.</strong> There are no real folders; <code>invoices/2026/12/abc.csv</code> is one key, and the <code>/</code> is a convention that the console and <code>Prefix</code> filters understand.</li>
+<li><strong>Strong read-after-write consistency</strong> for all operations since December 2020: once a <code>PUT</code> succeeds, every read sees it.</li>
+<li><strong>Private by default.</strong> Since April 2023, new buckets have Block Public Access on and ACLs disabled (bucket owner owns every object). Since January 2023, every new object is encrypted at rest (SSE-S3). Use SSE-KMS when you need key-level access control or audit.</li>
+<li><strong>Presigned URLs</strong> let a client <code>GET</code> or <code>PUT</code>/<code>POST</code> one object directly, for a limited time, without AWS credentials. The URL is signed with <em>your</em> credentials; it stops working when it expires <strong>or when those credentials expire</strong>, whichever comes first. On ECS, task-role credentials are temporary, so keep expiry short.</li>
+<li><strong>Performance:</strong> at least 3,500 writes and 5,500 reads per second per prefix, scaling automatically. You no longer need random key prefixes.</li>
+<li><strong>Storage classes and lifecycle:</strong> Standard, Intelligent-Tiering, Standard-IA, the Glacier classes. Lifecycle rules move or expire objects by age and prefix.</li>
+<li><strong>Events:</strong> S3 can notify SQS, SNS, Lambda or EventBridge when objects are created or deleted, which is how upload-triggered processing starts.</li>
+</ul>
+<h2 id="tutorial-invoices-in-s3">Tutorial: invoices in S3</h2>
+<pre><code class="language-python"># src/orderflow/invoices.py
+import csv
+import io
+
+from mypy_boto3_s3 import S3Client
+
+from orderflow.domain import Order
+
+
+def render_invoice(order: Order) -&gt; bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([&quot;order_id&quot;, &quot;sku&quot;, &quot;quantity&quot;, &quot;unit_price&quot;, &quot;line_total&quot;])
+    for item in order.items:
+        writer.writerow([order.id, item.sku, item.quantity, item.unit_price.amount, item.total.amount])
+    writer.writerow([order.id, &quot;TOTAL&quot;, &quot;&quot;, &quot;&quot;, order.total().amount])
+    return buffer.getvalue().encode()
+
+
+def invoice_key(order: Order) -&gt; str:
+    # Deterministic: a retried or duplicated message overwrites the same object (idempotent)
+    return f&quot;invoices/{order.created_at:%Y/%m}/{order.id}.csv&quot;
+
+
+def store_invoice(s3: S3Client, bucket: str, order: Order) -&gt; str:
+    key = invoice_key(order)
+    s3.put_object(
+        Bucket=bucket,
+        Key=key,
+        Body=render_invoice(order),
+        ContentType=&quot;text/csv&quot;,
+        Metadata={&quot;order-id&quot;: str(order.id)},
+    )
+    return key
+
+
+def invoice_download_url(s3: S3Client, bucket: str, key: str, minutes: int = 15) -&gt; str:
+    return s3.generate_presigned_url(
+        &quot;get_object&quot;,
+        Params={
+            &quot;Bucket&quot;: bucket,
+            &quot;Key&quot;: key,
+            &quot;ResponseContentDisposition&quot;: 'attachment; filename=&quot;invoice.csv&quot;',
+        },
+        ExpiresIn=minutes * 60,
+    )
+</code></pre>
+<p>The API returns the download URL instead of streaming the file through your containers:</p>
+<pre><code class="language-python">from botocore.exceptions import ClientError
+
+# S3Dep and SettingsDep are Annotated dependencies like DbSession:
+# one boto3 S3 client per process, and get_settings().
+
+
+@app.get(&quot;/orders/{order_id}/invoice&quot;)
+def get_invoice(order_id: UUID, session: DbSession, s3: S3Dep, settings: SettingsDep) -&gt; dict[str, str]:
+    order = SqlOrders(session).get(order_id)
+    if order is None:
+        raise HTTPException(404, &quot;order not found&quot;)
+    key = invoice_key(order)
+    try:
+        s3.head_object(Bucket=settings.invoice_bucket, Key=key)
+    except ClientError:
+        raise HTTPException(404, &quot;invoice not ready yet&quot;) from None
+    return {&quot;url&quot;: invoice_download_url(s3, settings.invoice_bucket, key)}
+</code></pre>
+<h3 id="direct-uploads-from-a-browser">Direct uploads from a browser</h3>
+<p>Letting clients upload straight to S3 keeps large bodies off your API. A presigned <strong>POST</strong> can also enforce size and type:</p>
+<pre><code class="language-python">post = s3.generate_presigned_post(
+    Bucket=bucket,
+    Key=f&quot;uploads/{customer_id}/{uuid4()}.csv&quot;,
+    Fields={&quot;Content-Type&quot;: &quot;text/csv&quot;},
+    Conditions=[{&quot;Content-Type&quot;: &quot;text/csv&quot;}, [&quot;content-length-range&quot;, 1, 5 * 1024 * 1024]],
+    ExpiresIn=600,
+)
+# -&gt; {&quot;url&quot;: &quot;https://...&quot;, &quot;fields&quot;: {...}}: the browser sends a multipart form with these
+#    fields plus the file. S3 rejects anything over 5 MB or with another content type.
+</code></pre>
+<p>An S3 event notification on the <code>uploads/</code> prefix can then put a message on SQS for a worker to validate and import the file.</p>
+<h3 id="big-objects-and-listings">Big objects and listings</h3>
+<pre><code class="language-python">from boto3.s3.transfer import TransferConfig
+
+# Upload: managed transfer switches to parallel multipart above the threshold
+s3.upload_file(&quot;export.parquet&quot;, bucket, &quot;exports/2026-12.parquet&quot;,
+               Config=TransferConfig(multipart_threshold=16 * 1024 * 1024))
+
+# Download: stream in chunks instead of .read() on a 2 GB object
+body = s3.get_object(Bucket=bucket, Key=&quot;exports/2026-12.parquet&quot;)[&quot;Body&quot;]
+with open(&quot;/tmp/export.parquet&quot;, &quot;wb&quot;) as out:
+    for chunk in body.iter_chunks(chunk_size=1024 * 1024):
+        out.write(chunk)
+
+# List: results come in pages of up to 1,000 keys
+for page in s3.get_paginator(&quot;list_objects_v2&quot;).paginate(Bucket=bucket, Prefix=&quot;invoices/2026/12/&quot;):
+    for obj in page.get(&quot;Contents&quot;, []):
+        print(obj[&quot;Key&quot;], obj[&quot;Size&quot;])
+</code></pre>
+<h3 id="least-privilege-access-for-the-app">Least-privilege access for the app</h3>
+<p>The worker needs to write and read invoices, nothing else:</p>
+<pre><code class="language-json">{
+  &quot;Version&quot;: &quot;2012-10-17&quot;,
+  &quot;Statement&quot;: [
+    {
+      &quot;Effect&quot;: &quot;Allow&quot;,
+      &quot;Action&quot;: [&quot;s3:PutObject&quot;, &quot;s3:GetObject&quot;],
+      &quot;Resource&quot;: &quot;arn:aws:s3:::orderflow-dev-invoices-abc123/invoices/*&quot;
+    }
+  ]
+}
+</code></pre>
+<p>Add a bucket policy that denies any request not made over TLS (<code>&quot;Condition&quot;: {&quot;Bool&quot;: {&quot;aws:SecureTransport&quot;: &quot;false&quot;}}</code> with <code>&quot;Effect&quot;: &quot;Deny&quot;</code>), and a lifecycle rule that aborts incomplete multipart uploads after a few days, since those parts are billed until cleaned up. Tomorrow’s Terraform does both.</p>
+<h3 id="testing-with-moto">Testing with moto</h3>
+<pre><code class="language-python"># tests/test_invoices.py
+from decimal import Decimal
+
+import boto3
+from moto import mock_aws
+
+from orderflow.domain import LineItem, Money, Order
+from orderflow.invoices import invoice_download_url, store_invoice
+
+
+@mock_aws
+def test_store_invoice_and_presign() -&gt; None:
+    s3 = boto3.client(&quot;s3&quot;, region_name=&quot;ap-southeast-2&quot;)
+    s3.create_bucket(Bucket=&quot;inv&quot;, CreateBucketConfiguration={&quot;LocationConstraint&quot;: &quot;ap-southeast-2&quot;})
+    order = Order(customer_id=&quot;c-1&quot;, items=[LineItem(&quot;A&quot;, 2, Money(Decimal(&quot;9.99&quot;)))])
+
+    key = store_invoice(s3, &quot;inv&quot;, order)
+
+    body = s3.get_object(Bucket=&quot;inv&quot;, Key=key)[&quot;Body&quot;].read().decode()
+    assert &quot;TOTAL&quot; in body and &quot;19.98&quot; in body
+    assert &quot;X-Amz-Signature&quot; in invoice_download_url(s3, &quot;inv&quot;, key)
+</code></pre>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>When a presigned URL “randomly” stops working before its expiry, check which credentials signed it. URLs signed with temporary credentials (ECS task roles, Lambda, SSO sessions) die with those credentials. Keep expiries in minutes and generate a fresh URL per request.</p>
+</blockquote>
+<h2 id="hands-on-lab-45-min">Hands-on lab (45 min)</h2>
+<ol>
+<li>Write <code>invoices.py</code> and the moto test; make it pass with Mypy strict (install <code>boto3-stubs[s3]</code>).</li>
+<li>In the Compose stack, have the worker call <code>store_invoice</code> when it handles <code>order.paid</code>, then list the bucket with the AWS CLI against the emulator.</li>
+<li>Add the <code>GET /orders/{id}/invoice</code> endpoint and open the returned URL (against the emulator the URL points at <code>aws:5000</code>; replace the host with <code>localhost:5000</code> to try it from your laptop).</li>
+<li>Generate a presigned POST and upload a file with <code>curl -F</code> using the returned fields, then try a 6 MB file and see S3 refuse it.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l16" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>A presigned GET URL was created with <code>ExpiresIn</code> of 7 days by code running under an ECS task role. It stops working after a few hours. Why?</legend>
+<label class="opt"><input type="radio" name="l16-q1" value="0"><span>S3 caps all presigned URLs at one hour</span></label>
+<label class="opt"><input type="radio" name="l16-q1" value="1"><span>The URL was signed with temporary credentials, and it stops working when they expire</span></label>
+<label class="opt"><input type="radio" name="l16-q1" value="2"><span>The object was moved to Glacier</span></label>
+<label class="opt"><input type="radio" name="l16-q1" value="3"><span>Presigned URLs only work once</span></label>
+<p class="why" hidden><strong class="verdict"></strong> A presigned URL is only as long-lived as the credentials that signed it. Keep expiries short and sign per request.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>What’s the main benefit of letting browsers upload to S3 with a presigned POST?</legend>
+<label class="opt"><input type="radio" name="l16-q2" value="0"><span>Uploads become free</span></label>
+<label class="opt"><input type="radio" name="l16-q2" value="1"><span>Large bodies go straight to S3 instead of through your API containers, with size and type limits enforced by S3</span></label>
+<label class="opt"><input type="radio" name="l16-q2" value="2"><span>It removes the need for a bucket policy</span></label>
+<label class="opt"><input type="radio" name="l16-q2" value="3"><span>It encrypts the file twice</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Your service only signs the request. S3 does the heavy lifting and checks the conditions.</p>
+</fieldset>
+<fieldset class="q" data-answer="2">
+<legend><span class="q-num">Question 3 of 4</span>Which permission set is right for a worker that writes and reads invoices under <code>invoices/</code>?</legend>
+<label class="opt"><input type="radio" name="l16-q3" value="0"><span><code>s3:*</code> on the bucket</span></label>
+<label class="opt"><input type="radio" name="l16-q3" value="1"><span><code>s3:PutObject</code> and <code>s3:GetObject</code> on <code>*</code></span></label>
+<label class="opt"><input type="radio" name="l16-q3" value="2"><span><code>s3:PutObject</code> and <code>s3:GetObject</code> on <code>arn:aws:s3:::bucket/invoices/*</code></span></label>
+<label class="opt"><input type="radio" name="l16-q3" value="3"><span><code>AmazonS3FullAccess</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> Scope actions to what the code calls and resources to the prefix it uses.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why is the invoice key built only from the order (<code>invoices/2026/12/&lt;order-id&gt;.csv</code>)?</legend>
+<label class="opt"><input type="radio" name="l16-q4" value="0"><span>S3 requires dated prefixes</span></label>
+<label class="opt"><input type="radio" name="l16-q4" value="1"><span>A duplicate or retried message writes the same object, so processing stays idempotent</span></label>
+<label class="opt"><input type="radio" name="l16-q4" value="2"><span>It makes listing faster</span></label>
+<label class="opt"><input type="radio" name="l16-q4" value="3"><span>Keys can’t contain random values</span></label>
+<p class="why" hidden><strong class="verdict"></strong> A deterministic key turns “write twice” into “overwrite with identical content”.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html" target="_blank" rel="noopener">Amazon S3 user guide</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html" target="_blank" rel="noopener">Sharing objects with presigned URLs</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html" target="_blank" rel="noopener">Blocking public access</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html" target="_blank" rel="noopener">S3 performance guidelines</a></li>
+<li><a href="https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/s3.html" target="_blank" rel="noopener">boto3 S3 client</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 16 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d6-aws.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l15.html"><span>Previous: lesson 15</span>Reliable event-driven patterns</a><a class="next" href="l17.html"><span>Next: lesson 17</span>Terraform fundamentals</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

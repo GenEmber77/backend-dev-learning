@@ -1,0 +1,9 @@
+[Unit]
+Description=Seven Days to Python Backend on AWS: update the site from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/backend-dev-learning/deploy/update.sh --quiet
+TimeoutStartSec=5min

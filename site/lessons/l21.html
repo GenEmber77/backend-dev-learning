@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 21: Interview readiness for this role | Backend in 7</title>
+<meta name="description" content="How the interviews usually run, Python coding practice with a worked example, a system design walkthrough on AWS, quick-fire technical questions, stories from your 19 years, and questions to ask them.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#5E8F12" data-lesson-page="21">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class=""></span><span class="on"></span></div>
+    <p class="day-where"><a href="../index.html#day7">Day 7: Production and the interview</a> · lesson 3 of 3</p>
+    <h1><span class="day-n">Lesson 21</span> Interview readiness for this role</h1>
+    <p class="lede">How the interviews usually run, Python coding practice with a worked example, a system design walkthrough on AWS, quick-fire technical questions, stories from your 19 years, and questions to ask them.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p7.html">Builds towards project 7</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Python coding</li><li>system design</li><li>STAR stories</li><li>orderflow as a portfolio</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l19.html#video">lesson 19</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>You now have the skills and a working project that touches every item in the job post. This lesson turns that into interview performance: answering clearly, showing judgement, and using orderflow as evidence instead of claims.</p>
+<h2 id="how-the-process-usually-runs">How the process usually runs</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>What they’re checking</th>
+<th>How to prepare</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Recruiter or hiring-manager screen</td>
+<td>Fit, motivation, salary range, notice period</td>
+<td>A 60-second story: who you are, why this platform, what you built this week</td>
+</tr>
+<tr>
+<td>Coding (live or take-home)</td>
+<td>Idiomatic Python, tests, clarity under time pressure</td>
+<td>Practise below; always add a couple of tests</td>
+</tr>
+<tr>
+<td>System design</td>
+<td>Trade-offs, AWS building blocks, failure handling</td>
+<td>The walkthrough below; draw boxes, talk numbers</td>
+</tr>
+<tr>
+<td>Technical deep dive</td>
+<td>Real experience with the stack</td>
+<td>Walk through orderflow and one production story</td>
+</tr>
+<tr>
+<td>Behavioural</td>
+<td>Collaboration, ownership, handling incidents and disagreement</td>
+<td>Five STAR stories ready</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="python-coding-habits-that-score">Python coding: habits that score</h2>
+<ul>
+<li>Clarify inputs, outputs and edge cases before typing.</li>
+<li>Start with a correct, simple solution; say its complexity; then improve if asked.</li>
+<li>Use the standard library well: <code>collections</code> (<code>Counter</code>, <code>defaultdict</code>, <code>deque</code>, <code>OrderedDict</code>), <code>heapq</code>, <code>bisect</code>, <code>itertools</code>, <code>functools.lru_cache</code>, <code>dataclasses</code>.</li>
+<li>Type hints and a few <code>pytest</code> tests, even in a live session, show how you’d work on the team.</li>
+</ul>
+<p>A typical backend-flavoured exercise is a rate limiter:</p>
+<pre><code class="language-python"># token_bucket.py
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+
+@dataclass
+class TokenBucket:
+    rate: float                                   # tokens added per second
+    capacity: float                               # burst size
+    clock: Callable[[], float] = time.monotonic   # injectable for tests
+    tokens: float = field(init=False)
+    updated: float = field(init=False)
+
+    def __post_init__(self) -&gt; None:
+        self.tokens = self.capacity
+        self.updated = self.clock()
+
+    def allow(self, cost: float = 1.0) -&gt; bool:
+        now = self.clock()
+        self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+        self.updated = now
+        if self.tokens &gt;= cost:
+            self.tokens -= cost
+            return True
+        return False
+
+
+def test_bucket_allows_a_burst_then_refills() -&gt; None:
+    now = [0.0]
+    bucket = TokenBucket(rate=1, capacity=2, clock=lambda: now[0])
+    assert bucket.allow() and bucket.allow()      # burst of 2
+    assert not bucket.allow()                     # empty
+    now[0] = 1.0                                  # one second later: one token back
+    assert bucket.allow()
+    assert not bucket.allow()
+</code></pre>
+<p>Then talk about the follow-ups an interviewer will ask: one bucket per API key in a <code>dict</code> (and evicting idle ones), thread safety (a <code>threading.Lock</code> around <code>allow</code>), and many processes or containers (move the state to Redis or let AWS WAF do it).</p>
+<p>More practice in the same spirit: group log lines by request ID and find the slowest; merge overlapping time ranges; an LRU cache with <code>OrderedDict</code>; top-k products by revenue with <code>heapq</code>; parse a CSV of orders into typed objects and report bad rows; retry a function with exponential backoff and jitter.</p>
+<h2 id="system-design-walkthrough">System design walkthrough</h2>
+<p><strong>Prompt:</strong> “Customers upload receipts (images or PDFs, up to 20 MB). We extract the data and show it in their account. Design it on AWS.”</p>
+<ol>
+<li><strong>Requirements</strong> (ask, then write them down): uploads per day and at peak, acceptable delay until data appears, retention, privacy, whether results can be reprocessed.</li>
+<li><strong>Estimate:</strong> say 200,000 uploads a day at about 2 MB is 400 GB a day; a peak of 20 a second. This tells you bodies must bypass the API.</li>
+<li><strong>API:</strong> <code>POST /receipts</code> returns a receipt ID and a presigned POST (size and type limits); <code>GET /receipts/{id}</code> returns status and extracted data.</li>
+<li><strong>Flow:</strong></li>
+</ol>
+<pre><code class="language-text">Client --presigned POST--&gt; S3 uploads/ --event--&gt; SQS --&gt; worker tasks (ECS) --&gt; extraction
+   |                                              |           |--&gt; PostgreSQL (status, data)
+   +--&gt; API (ECS behind ALB) &lt;--------------------+           |--&gt; S3 results/ (large output)
+                                                   DLQ &lt;------+ (after N failures)
+</code></pre>
+<ol start="5">
+<li><strong>Deep dives the interviewer will pick:</strong>
+<ul>
+<li><em>Duplicates:</em> S3 events and SQS are at least once, so the worker is idempotent: the receipt ID is the key, status changes are conditional updates.</li>
+<li><em>Failures:</em> retries with backoff for transient errors; DLQ plus alarm for poison files; a reprocess endpoint that re-enqueues.</li>
+<li><em>Scale:</em> workers autoscale on queue depth or age; the API stays small because uploads go straight to S3.</li>
+<li><em>Security:</em> private bucket, presigned URLs with short expiry, per-customer prefixes, ownership checks on every read, encryption, least-privilege task roles.</li>
+<li><em>Cost:</em> lifecycle rules move originals to cheaper storage after 30 days; Fargate Spot for workers if interruption is acceptable.</li>
+<li><em>Observability:</em> queue age, DLQ depth, processing time per receipt, extraction error rate.</li>
+</ul>
+</li>
+<li><strong>Evolution:</strong> if several teams need receipt events, publish <code>receipt.processed</code> to SNS or Kafka instead of each team polling the database.</li>
+</ol>
+<p>Use the same frame (requirements, estimates, API, data, flow, deep dives, evolution) for any design question.</p>
+<h2 id="quick-fire-technical-questions">Quick-fire technical questions</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>A strong answer mentions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>async def</code> vs <code>def</code> in FastAPI?</td>
+<td>Event loop vs thread pool; blocking calls in async freeze the worker</td>
+</tr>
+<tr>
+<td>What does Mypy strict add?</td>
+<td>Every function typed, no implicit <code>Any</code>, generics parameterised, unused ignores flagged</td>
+</tr>
+<tr>
+<td>Fixture scopes?</td>
+<td>function, class, module, package, session; yield for teardown; expensive setup at session scope</td>
+</tr>
+<tr>
+<td>Prevent a lost update?</td>
+<td>Conditional <code>UPDATE ... WHERE</code>, <code>SELECT ... FOR UPDATE</code>, or a version column</td>
+</tr>
+<tr>
+<td>N+1 queries?</td>
+<td>Lazy loading in a loop; fix with <code>selectinload</code> or <code>joinedload</code></td>
+</tr>
+<tr>
+<td>Zero-downtime column rename?</td>
+<td>Expand and contract over several releases</td>
+</tr>
+<tr>
+<td>SQS visibility timeout?</td>
+<td>Hidden while processing, reappears if not deleted; set above worst-case time; DLQ after max receives</td>
+</tr>
+<tr>
+<td>SQS vs Kafka?</td>
+<td>Queue vs log, replay, consumer groups, ordering per key, operational cost</td>
+</tr>
+<tr>
+<td>Exactly once?</td>
+<td>At-least-once delivery plus idempotent consumers; Kafka transactions only within Kafka</td>
+</tr>
+<tr>
+<td>Outbox pattern?</td>
+<td>Event written in the same DB transaction, relayed later; consumers deduplicate</td>
+</tr>
+<tr>
+<td>Presigned URL expiry?</td>
+<td><code>ExpiresIn</code> or the signing credentials’ expiry, whichever is first</td>
+</tr>
+<tr>
+<td>Task role vs execution role?</td>
+<td>Your code’s permissions vs ECS pulling images, logs and secrets</td>
+</tr>
+<tr>
+<td>Terraform state?</td>
+<td>Remote, encrypted, versioned, locked; never in git</td>
+</tr>
+<tr>
+<td><code>forces replacement</code> in a plan?</td>
+<td>Destroy and recreate; dangerous for stateful resources; <code>prevent_destroy</code></td>
+</tr>
+<tr>
+<td>Small, safe Docker image?</td>
+<td>Multi-stage, slim base, dependency layer cached, non-root, no secrets, exec-form CMD</td>
+</tr>
+<tr>
+<td>GIL?</td>
+<td>One thread runs bytecode at a time; fine for I/O with threads or asyncio; processes for CPU</td>
+</tr>
+</tbody>
+</table></div>
+<p>Use the <a href="../practice/readiness.html">practice exam</a> on this site to rehearse these under time pressure.</p>
+<h2 id="stories-from-19-years">Stories from 19 years</h2>
+<p>Prepare five stories in <strong>STAR</strong> form (Situation, Task, Action, Result), each under two minutes, with numbers where you can:</p>
+<ol>
+<li>A production incident you led or helped resolve, and what changed afterwards.</li>
+<li>A design decision you made and the trade-off you accepted.</li>
+<li>A disagreement with a colleague or stakeholder and how it ended.</li>
+<li>Improving a legacy system without stopping the business (your migration and modernisation experience is valuable here).</li>
+<li>Learning a new stack quickly: this week, with orderflow as the result.</li>
+</ol>
+<p>Be straightforward about where your Python production experience is newer: “My core strength is 19 years of building and running production systems. I’ve spent focused time on this exact stack, and here’s the service I built with it, with tests, typed code, Terraform and a CI pipeline.”</p>
+<h2 id="questions-to-ask-them">Questions to ask them</h2>
+<ul>
+<li>What does a typical change look like from ticket to production, and how long does it take?</li>
+<li>How is on-call organised, and what were the last couple of incidents about?</li>
+<li>Where does the platform hurt most right now: tests, deploys, data, or something else?</li>
+<li>SQS or Kafka (or both): what decides which a new service uses?</li>
+<li>How strict is Mypy across the codebase today, and is there a plan to tighten it?</li>
+<li>What would make someone in this role successful after 90 days?</li>
+</ul>
+<h2 id="a-30-60-90-plan-you-can-describe">A 30-60-90 plan you can describe</h2>
+<ul>
+<li><strong>30 days:</strong> local environment running, first changes merged, on-call shadowing, runbooks and dashboards read.</li>
+<li><strong>60 days:</strong> owning a feature end to end, including Terraform and alarms; a small improvement to tests or CI.</li>
+<li><strong>90 days:</strong> on the on-call rotation; leading a design discussion; one measurable reliability or performance improvement.</li>
+</ul>
+<h2 id="hands-on-lab-75-min">Hands-on lab (75 min)</h2>
+<ol>
+<li>Do the token bucket from a blank file in 25 minutes, with tests and types. Then add a per-key limiter.</li>
+<li>Talk through the receipt design out loud for 30 minutes with a timer, drawing it on paper. Record yourself if you can.</li>
+<li>Write your five STAR stories as bullet points.</li>
+<li>Take the job-readiness practice exam in exam mode and revisit any lesson where you scored under 80%.</li>
+<li>Update orderflow’s README: architecture diagram, how to run it, what you’d do next. It’s your portfolio piece.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l21" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>In a system design interview, what should you do before drawing any boxes?</legend>
+<label class="opt"><input type="radio" name="l21-q1" value="0"><span>Pick the database</span></label>
+<label class="opt"><input type="radio" name="l21-q1" value="1"><span>Clarify requirements and rough numbers (volume, latency, data size), because they drive every choice after</span></label>
+<label class="opt"><input type="radio" name="l21-q1" value="2"><span>Write the API code</span></label>
+<label class="opt"><input type="radio" name="l21-q1" value="3"><span>List every AWS service you know</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Estimates such as “400 GB a day” immediately rule designs in or out.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>Why should large uploads go to S3 through a presigned URL rather than through the API?</legend>
+<label class="opt"><input type="radio" name="l21-q2" value="0"><span>S3 is the only place that can store PDFs</span></label>
+<label class="opt"><input type="radio" name="l21-q2" value="1"><span>It keeps large bodies off the API containers, so they stay small and fast, and S3 enforces size and type limits</span></label>
+<label class="opt"><input type="radio" name="l21-q2" value="2"><span>Presigned URLs never expire</span></label>
+<label class="opt"><input type="radio" name="l21-q2" value="3"><span>The ALB can’t accept uploads</span></label>
+<p class="why" hidden><strong class="verdict"></strong> The API only signs; S3 receives the bytes and triggers processing.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>Your token bucket must work across six API containers. What changes?</legend>
+<label class="opt"><input type="radio" name="l21-q3" value="0"><span>Nothing; each container’s dict is enough</span></label>
+<label class="opt"><input type="radio" name="l21-q3" value="1"><span>Shared state is needed, such as Redis with an atomic script, or the limit moves to the edge (AWS WAF rate rules)</span></label>
+<label class="opt"><input type="radio" name="l21-q3" value="2"><span>Use a bigger capacity</span></label>
+<label class="opt"><input type="radio" name="l21-q3" value="3"><span>Add a lock</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Per-process state gives each container its own limit, six times too generous.</p>
+</fieldset>
+<fieldset class="q" data-answer="2">
+<legend><span class="q-num">Question 4 of 4</span>An interviewer asks about a production incident. What makes a strong answer?</legend>
+<label class="opt"><input type="radio" name="l21-q4" value="0"><span>Blaming the team that caused it</span></label>
+<label class="opt"><input type="radio" name="l21-q4" value="1"><span>Describing the code in detail</span></label>
+<label class="opt"><input type="radio" name="l21-q4" value="2"><span>A clear STAR story: the impact, what you did first to restore service, the root cause, and what changed so it wouldn’t recur</span></label>
+<label class="opt"><input type="radio" name="l21-q4" value="3"><span>Saying you’ve never had one</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Interviewers listen for calm prioritisation, ownership and learning.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html" target="_blank" rel="noopener">AWS Well-Architected Framework</a></li>
+<li><a href="https://aws.amazon.com/builders-library/" target="_blank" rel="noopener">Amazon Builders’ Library</a></li>
+<li><a href="https://docs.python.org/3/library/collections.html" target="_blank" rel="noopener">Python standard library: collections</a></li>
+<li><a href="https://github.com/donnemartin/system-design-primer" target="_blank" rel="noopener">System design primer</a></li>
+</ul>
+
+  </div>
+  <aside class="callout" aria-labelledby="today-proj">
+  <p class="callout-kicker">Day 7 project</p>
+  <h2 id="today-proj"><a href="../projects/p7.html">Project 7: Production hardening and your interview pack</a></h2>
+  <p>Add the safeguards and observability a production service needs, then package orderflow and your preparation into material you can walk an interviewer through. About 3–4 h.</p>
+</aside>
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 21 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d7-production.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l20.html"><span>Previous: lesson 20</span>Production readiness – performance, security, resilience, operations</a><a class="next" href="../projects/p7.html"><span>Next: day 7 project</span>Production hardening and your interview pack</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

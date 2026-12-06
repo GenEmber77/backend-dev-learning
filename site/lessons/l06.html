@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 6: The same service in Flask, and choosing between them | Backend in 7</title>
+<meta name="description" content="Flask&#x27;s app factory, blueprints, request context, error handlers and tests, with Pydantic for validation; then how Flask and FastAPI differ in production.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#00897B" data-lesson-page="6">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class=""></span><span class="on"></span></div>
+    <p class="day-where"><a href="../index.html#day2">Day 2: APIs with FastAPI and Flask</a> · lesson 3 of 3</p>
+    <h1><span class="day-n">Lesson 6</span> The same service in Flask, and choosing between them</h1>
+    <p class="lede">Flask&#x27;s app factory, blueprints, request context, error handlers and tests, with Pydantic for validation; then how Flask and FastAPI differ in production.</p>
+    <div class="facts">
+      <span class="fact">About 1.5 h</span>
+      <a class="fact proj" href="../projects/p2.html">Builds towards project 2</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Flask 3</li><li>blueprints</li><li>Pydantic</li><li>Gunicorn</li><li>WSGI vs ASGI</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l04.html#video">lesson 4</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>“Flask/FastAPI” in a job post usually means there’s a Flask codebase that’s been around for a while, plus newer FastAPI services. You need to read and change Flask code confidently, and to explain what moving an endpoint from one to the other would involve.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>WSGI vs ASGI.</strong> Flask is a WSGI framework: one request per worker thread or process, served by Gunicorn or uWSGI. FastAPI (on Starlette) is ASGI: an event loop per process, served by Uvicorn. Flask 2+ allows <code>async def</code> views, but each runs in its own event loop inside a worker, so it doesn’t give you FastAPI-style concurrency.</li>
+<li><strong>App factory.</strong> <code>create_app()</code> builds and configures the app, so tests can create one with test settings and fakes.</li>
+<li><strong>Blueprints</strong> group routes, like FastAPI routers.</li>
+<li><strong>Request context.</strong> <code>request</code>, <code>g</code> and <code>current_app</code> are context-local proxies that point at the current request and app. They only work inside a request or app context.</li>
+<li><strong>No built-in validation.</strong> Use Pydantic (as here), marshmallow, or a framework on top such as APIFlask or flask-smorest that also generates OpenAPI.</li>
+</ul>
+<h2 id="tutorial-orderflow-on-flask">Tutorial: orderflow on Flask</h2>
+<pre><code class="language-python"># src/orderflow/flask_app.py
+from uuid import UUID
+
+from flask import Blueprint, Flask, abort, current_app, request
+from flask.typing import ResponseReturnValue
+from pydantic import ValidationError
+from werkzeug.exceptions import HTTPException
+
+from orderflow.domain import InvalidTransition, LineItem, Money, Order
+from orderflow.repository import InMemoryOrders, OrderRepository
+from orderflow.schemas import OrderIn, OrderOut
+
+orders = Blueprint(&quot;orders&quot;, __name__, url_prefix=&quot;/orders&quot;)
+
+
+def repo() -&gt; OrderRepository:
+    found: OrderRepository = current_app.extensions[&quot;orders_repo&quot;]
+    return found
+
+
+@orders.post(&quot;&quot;)
+def create_order() -&gt; ResponseReturnValue:
+    try:
+        body = OrderIn.model_validate(request.get_json())
+    except ValidationError as exc:
+        return {&quot;detail&quot;: exc.errors(include_url=False, include_context=False)}, 422
+    order = Order(
+        customer_id=body.customer_id,
+        items=[LineItem(i.sku, i.quantity, Money(i.unit_price)) for i in body.items],
+    )
+    repo().add(order)
+    return OrderOut.from_domain(order).model_dump(mode=&quot;json&quot;), 201
+
+
+@orders.get(&quot;/&lt;uuid:order_id&gt;&quot;)
+def get_order(order_id: UUID) -&gt; ResponseReturnValue:
+    order = repo().get(order_id)
+    if order is None:
+        abort(404, description=&quot;order not found&quot;)
+    return OrderOut.from_domain(order).model_dump(mode=&quot;json&quot;)
+
+
+@orders.post(&quot;/&lt;uuid:order_id&gt;/pay&quot;)
+def pay_order(order_id: UUID) -&gt; ResponseReturnValue:
+    order = repo().get(order_id)
+    if order is None:
+        abort(404, description=&quot;order not found&quot;)
+    order.pay()
+    repo().add(order)
+    return OrderOut.from_domain(order).model_dump(mode=&quot;json&quot;)
+
+
+def create_app(repository: OrderRepository | None = None) -&gt; Flask:
+    app = Flask(__name__)
+    app.extensions[&quot;orders_repo&quot;] = repository or InMemoryOrders()
+    app.register_blueprint(orders)
+
+    @app.errorhandler(InvalidTransition)
+    def conflict(exc: InvalidTransition) -&gt; ResponseReturnValue:
+        return {&quot;title&quot;: &quot;Conflict&quot;, &quot;status&quot;: 409, &quot;detail&quot;: str(exc)}, 409
+
+    @app.errorhandler(HTTPException)
+    def http_error(exc: HTTPException) -&gt; ResponseReturnValue:
+        return {&quot;title&quot;: exc.name, &quot;status&quot;: exc.code, &quot;detail&quot;: exc.description}, exc.code or 500
+
+    return app
+</code></pre>
+<p>Points to notice:</p>
+<ul>
+<li>Returning a <code>dict</code> makes Flask send JSON; a <code>(body, status)</code> tuple sets the status.</li>
+<li><code>model_dump(mode=&quot;json&quot;)</code> turns UUIDs, datetimes and Decimals into JSON-safe values, so both frameworks return identical bodies.</li>
+<li><code>abort()</code> raises, and Mypy knows it never returns, so <code>order</code> is narrowed to <code>Order</code> after the check.</li>
+<li>The Pydantic models from <code>schemas.py</code> are shared with the FastAPI app.</li>
+</ul>
+<pre><code class="language-bash">uv add flask gunicorn
+uv run flask --app &quot;orderflow.flask_app:create_app()&quot; run --debug --port 5001
+uv run gunicorn -w 2 -b 0.0.0.0:5001 &quot;orderflow.flask_app:create_app()&quot;   # production
+</code></pre>
+<h3 id="testing-flask">Testing Flask</h3>
+<pre><code class="language-python"># tests/test_flask_app.py
+import pytest
+from flask.testing import FlaskClient
+
+from orderflow.flask_app import create_app
+from orderflow.repository import InMemoryOrders
+
+NEW_ORDER = {&quot;customer_id&quot;: &quot;c-1&quot;, &quot;items&quot;: [{&quot;sku&quot;: &quot;A&quot;, &quot;quantity&quot;: 2, &quot;unit_price&quot;: &quot;9.99&quot;}]}
+
+
+@pytest.fixture
+def client() -&gt; FlaskClient:
+    return create_app(InMemoryOrders()).test_client()
+
+
+def test_create_and_pay(client: FlaskClient) -&gt; None:
+    created = client.post(&quot;/orders&quot;, json=NEW_ORDER)
+    assert created.status_code == 201
+    order_id = created.get_json()[&quot;id&quot;]
+    assert client.post(f&quot;/orders/{order_id}/pay&quot;).get_json()[&quot;status&quot;] == &quot;paid&quot;
+    assert client.post(f&quot;/orders/{order_id}/pay&quot;).status_code == 409
+
+
+def test_unknown_order_is_404(client: FlaskClient) -&gt; None:
+    response = client.get(&quot;/orders/00000000-0000-0000-0000-000000000000&quot;)
+    assert response.status_code == 404
+    assert response.get_json()[&quot;detail&quot;] == &quot;order not found&quot;
+</code></pre>
+<h2 id="fastapi-or-flask">FastAPI or Flask?</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>FastAPI</th>
+<th>Flask</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Interface and server</td>
+<td>ASGI, Uvicorn</td>
+<td>WSGI, Gunicorn</td>
+</tr>
+<tr>
+<td>Validation</td>
+<td>Built in, from type hints (Pydantic)</td>
+<td>Add-on (Pydantic, marshmallow)</td>
+</tr>
+<tr>
+<td>OpenAPI docs</td>
+<td>Generated automatically</td>
+<td>Through an extension (APIFlask, flask-smorest)</td>
+</tr>
+<tr>
+<td>Shared things for handlers</td>
+<td><code>Depends</code>, testable with overrides</td>
+<td><code>current_app</code>, <code>g</code>, extensions, app factory</td>
+</tr>
+<tr>
+<td>High-concurrency I/O</td>
+<td>Strong, with async drivers</td>
+<td>Threads or processes per request</td>
+</tr>
+<tr>
+<td>Ecosystem and age</td>
+<td>Younger, fast-moving</td>
+<td>Mature, many extensions, lots of existing code</td>
+</tr>
+</tbody>
+</table></div>
+<p>In an interview, avoid “FastAPI is faster” as the whole answer. A better answer: FastAPI gives typed validation and docs for free and suits I/O-heavy services with async drivers; Flask is simple, stable and everywhere; moving an endpoint is mostly mechanical when business logic lives outside the handlers.</p>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>When you change a Flask codebase, look for the app factory and extensions first (<code>db = SQLAlchemy()</code>, <code>init_app</code> calls), then the blueprints. Most “it works locally but not in tests” problems in Flask come from code that touches <code>current_app</code> or <code>request</code> outside a request context, usually at import time.</p>
+</blockquote>
+<h2 id="hands-on-lab-45-min">Hands-on lab (45 min)</h2>
+<ol>
+<li>Build <code>flask_app.py</code>, then run both apps side by side (FastAPI on 8000, Flask on 5001) and post the same order to each. Compare the JSON.</li>
+<li>Add the cancel and ship endpoints to the Flask blueprint and make the tests pass.</li>
+<li>Add a <code>require_api_key</code> decorator for the blueprint (a <code>before_request</code> hook on the blueprint is the simplest) that returns 401 without a valid <code>X-API-Key</code>.</li>
+<li>Run Mypy strict over the Flask module and fix anything it reports.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l6" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>Why do Flask apps use an application factory (<code>create_app()</code>)?</legend>
+<label class="opt"><input type="radio" name="l6-q1" value="0"><span>Flask cannot start without one</span></label>
+<label class="opt"><input type="radio" name="l6-q1" value="1"><span>Tests and environments can each build an app with their own config and dependencies</span></label>
+<label class="opt"><input type="radio" name="l6-q1" value="2"><span>It makes routes async</span></label>
+<label class="opt"><input type="radio" name="l6-q1" value="3"><span>It enables OpenAPI generation</span></label>
+<p class="why" hidden><strong class="verdict"></strong> The factory avoids a global app configured at import time, which is hard to test.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>Which server runs a Flask app in production?</legend>
+<label class="opt"><input type="radio" name="l6-q2" value="0"><span>Uvicorn only</span></label>
+<label class="opt"><input type="radio" name="l6-q2" value="1"><span>A WSGI server such as Gunicorn</span></label>
+<label class="opt"><input type="radio" name="l6-q2" value="2"><span><code>flask run</code></span></label>
+<label class="opt"><input type="radio" name="l6-q2" value="3"><span>Hypercorn only</span></label>
+<p class="why" hidden><strong class="verdict"></strong> <code>flask run</code> is the development server. Flask is WSGI, so Gunicorn or uWSGI serve it in production.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>Code reads <code>current_app.config</code> at import time and fails with “Working outside of application context”. Why?</legend>
+<label class="opt"><input type="radio" name="l6-q3" value="0"><span>The config key is missing</span></label>
+<label class="opt"><input type="radio" name="l6-q3" value="1"><span><code>current_app</code> only points at an app inside an app or request context, which doesn’t exist at import time</span></label>
+<label class="opt"><input type="radio" name="l6-q3" value="2"><span>Flask 3 removed <code>current_app</code></span></label>
+<label class="opt"><input type="radio" name="l6-q3" value="3"><span>The blueprint wasn’t registered</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Move the code into a function called during a request, or push an app context with <code>app.app_context()</code>.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>A team asks whether to rewrite a stable Flask service in FastAPI for speed. What’s the best first step?</legend>
+<label class="opt"><input type="radio" name="l6-q4" value="0"><span>Rewrite it; FastAPI is always faster</span></label>
+<label class="opt"><input type="radio" name="l6-q4" value="1"><span>Measure where the time goes; most latency is in the database or other services, not the framework</span></label>
+<label class="opt"><input type="radio" name="l6-q4" value="2"><span>Switch Gunicorn to Uvicorn</span></label>
+<label class="opt"><input type="radio" name="l6-q4" value="3"><span>Make every Flask view <code>async def</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> Framework overhead is rarely the bottleneck. Profile first, and migrate for reasons such as typing, docs or async I/O needs.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://flask.palletsprojects.com/en/stable/patterns/appfactories/" target="_blank" rel="noopener">Flask: application factories</a></li>
+<li><a href="https://flask.palletsprojects.com/en/stable/blueprints/" target="_blank" rel="noopener">Flask: blueprints</a></li>
+<li><a href="https://flask.palletsprojects.com/en/stable/testing/" target="_blank" rel="noopener">Flask: testing</a></li>
+<li><a href="https://flask.palletsprojects.com/en/stable/deploying/gunicorn/" target="_blank" rel="noopener">Deploying Flask with Gunicorn</a></li>
+<li><a href="https://apiflask.com/" target="_blank" rel="noopener">APIFlask</a></li>
+</ul>
+
+  </div>
+  <aside class="callout" aria-labelledby="today-proj">
+  <p class="callout-kicker">Day 2 project</p>
+  <h2 id="today-proj"><a href="../projects/p2.html">Project 2: orderflow-api in FastAPI, with a Flask port</a></h2>
+  <p>Put an HTTP API in front of the domain with validation, correct status codes, dependency injection, an API key, tests and OpenAPI; then serve the same endpoints from Flask. About 3–4 h.</p>
+</aside>
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 6 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d2-apis.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l05.html"><span>Previous: lesson 5</span>Async Python without the traps</a><a class="next" href="../projects/p2.html"><span>Next: day 2 project</span>orderflow-api in FastAPI, with a Flask port</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

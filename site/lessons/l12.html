@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 12: Config, logs, health checks and a CI pipeline | Backend in 7</title>
+<meta name="description" content="Twelve-factor configuration, structured JSON logs with request IDs, liveness and readiness endpoints, graceful worker shutdown, and a GitHub Actions pipeline that lints, type-checks, tests and builds.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#C98A00" data-lesson-page="12">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class=""></span><span class="on"></span></div>
+    <p class="day-where"><a href="../index.html#day4">Day 4: Docker and CI</a> · lesson 3 of 3</p>
+    <h1><span class="day-n">Lesson 12</span> Config, logs, health checks and a CI pipeline</h1>
+    <p class="lede">Twelve-factor configuration, structured JSON logs with request IDs, liveness and readiness endpoints, graceful worker shutdown, and a GitHub Actions pipeline that lints, type-checks, tests and builds.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p4.html">Builds towards project 4</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>pydantic-settings</li><li>logging</li><li>JSON logs</li><li>health endpoints</li><li>GitHub Actions</li><li>uv</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l10.html#video">lesson 10</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>Being “competent” on a platform team means your service is easy to run: configured from the environment, logs you can search, health endpoints the load balancer understands, and a pipeline that stops broken code before it reaches <code>main</code>. These are small pieces of code that come up in every code review and every incident.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Config from the environment</strong> (the twelve-factor rule): the same image runs in dev, staging and prod with different variables. Secrets come from AWS Secrets Manager or Parameter Store, injected by ECS as environment variables, never committed or baked in.</li>
+<li><strong>Logs are an event stream to stdout.</strong> The platform ships them (CloudWatch Logs on ECS). Write one JSON object per line with consistent keys so you can query them (CloudWatch Logs Insights). Never log secrets, tokens or full card numbers.</li>
+<li><strong>Correlation:</strong> every log line carries the request ID (lesson 5) or message ID, so you can follow one order across the API and the worker.</li>
+<li><strong>Liveness vs readiness:</strong> <code>/healthz</code> says the process is up; <code>/readyz</code> says it can serve (database reachable). Be careful pointing a load balancer at a check that depends on the database: if the database blips, every target fails at once.</li>
+<li><strong>Graceful shutdown</strong> for workers: on <code>SIGTERM</code>, stop taking new messages, finish the current one, exit.</li>
+<li><strong>CI</strong> runs on every push and pull request: lint, format check, type check, tests (with a real PostgreSQL), and an image build.</li>
+</ul>
+<h2 id="tutorial-json-logs-with-request-ids">Tutorial: JSON logs with request IDs</h2>
+<pre><code class="language-python"># src/orderflow/logging_setup.py
+import json
+import logging
+import sys
+from datetime import UTC, datetime
+
+from orderflow.context import request_id      # the ContextVar from lesson 5, moved to its own module
+
+EXTRA_KEYS = (&quot;order_id&quot;, &quot;message_id&quot;, &quot;status&quot;, &quot;duration_ms&quot;)
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -&gt; str:
+        entry: dict[str, object] = {
+            &quot;ts&quot;: datetime.fromtimestamp(record.created, UTC).isoformat(),
+            &quot;level&quot;: record.levelname,
+            &quot;logger&quot;: record.name,
+            &quot;msg&quot;: record.getMessage(),
+            &quot;request_id&quot;: request_id.get(),
+        }
+        for key in EXTRA_KEYS:                 # values passed with extra={...}
+            if key in record.__dict__:
+                entry[key] = record.__dict__[key]
+        if record.exc_info:
+            entry[&quot;exc&quot;] = self.formatException(record.exc_info)
+        return json.dumps(entry, default=str)
+
+
+def configure_logging(level: str = &quot;INFO&quot;) -&gt; None:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter())
+    logging.basicConfig(level=level, handlers=[handler], force=True)
+</code></pre>
+<pre><code class="language-python">log.info(&quot;order paid&quot;, extra={&quot;order_id&quot;: str(order.id), &quot;status&quot;: &quot;paid&quot;})
+# {&quot;ts&quot;: &quot;2026-12-07T01:02:03.456789+00:00&quot;, &quot;level&quot;: &quot;INFO&quot;, &quot;logger&quot;: &quot;orderflow.api&quot;,
+#  &quot;msg&quot;: &quot;order paid&quot;, &quot;request_id&quot;: &quot;9f1c...&quot;, &quot;order_id&quot;: &quot;5b0e...&quot;, &quot;status&quot;: &quot;paid&quot;}
+</code></pre>
+<p>Call <code>configure_logging(get_settings().log_level)</code> once at start-up (in the lifespan, or at the top of the worker’s <code>main</code>). Libraries such as structlog or python-json-logger do the same with more features; the idea is identical. Then, in CloudWatch Logs Insights:</p>
+<pre><code class="language-text">fields ts, level, msg, order_id
+| filter order_id = &quot;5b0e...&quot;
+| sort ts asc
+</code></pre>
+<h3 id="health-endpoints">Health endpoints</h3>
+<pre><code class="language-python">from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+
+@app.get(&quot;/healthz&quot;, include_in_schema=False)
+def healthz() -&gt; dict[str, str]:
+    return {&quot;status&quot;: &quot;ok&quot;}                     # the process is up and serving HTTP
+
+
+@app.get(&quot;/readyz&quot;, include_in_schema=False)
+def readyz(session: DbSession) -&gt; JSONResponse:
+    try:
+        session.execute(text(&quot;SELECT 1&quot;))
+    except SQLAlchemyError:
+        return JSONResponse({&quot;status&quot;: &quot;database unavailable&quot;}, status_code=503)
+    return JSONResponse({&quot;status&quot;: &quot;ready&quot;})
+</code></pre>
+<p>Point the ALB target group at <code>/healthz</code>. Use <code>/readyz</code> for deployment checks and dashboards. If an ALB finds every target unhealthy it routes to all of them anyway (it “fails open”), but you’ll have lost the signal you needed.</p>
+<h3 id="a-worker-that-stops-cleanly">A worker that stops cleanly</h3>
+<pre><code class="language-python"># src/orderflow/worker.py (shape only; day 5 fills in the queue)
+import logging
+import signal
+import threading
+
+from orderflow.logging_setup import configure_logging
+
+log = logging.getLogger(&quot;orderflow.worker&quot;)
+stop = threading.Event()
+
+
+def handle_signal(signum: int, frame: object) -&gt; None:
+    log.info(&quot;signal %s received, finishing current batch&quot;, signum)
+    stop.set()
+
+
+def main() -&gt; None:
+    configure_logging()
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+    while not stop.is_set():
+        process_one_batch()                   # must return within the platform's stop timeout
+    log.info(&quot;worker stopped&quot;)
+
+
+def process_one_batch() -&gt; None:
+    stop.wait(1)                              # placeholder: replaced by SQS long polling on day 5
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+<h3 id="the-ci-pipeline">The CI pipeline</h3>
+<pre><code class="language-yaml"># .github/workflows/ci.yml
+name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_USER: app, POSTGRES_PASSWORD: dev, POSTGRES_DB: orderflow_test}
+        ports: [&quot;5432:5432&quot;]
+        options: &gt;-
+          --health-cmd &quot;pg_isready -U app -d orderflow_test&quot;
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      ORDERFLOW_TEST_DATABASE_URL: postgresql+psycopg://app:dev@localhost:5432/orderflow_test
+      ORDERFLOW_DATABASE_URL: postgresql+psycopg://app:dev@localhost:5432/orderflow_test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with: {enable-cache: true}
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run alembic upgrade head &amp;&amp; uv run alembic check
+      - run: uv run pytest --cov=orderflow --cov-report=term-missing --cov-fail-under=85
+
+  image:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: orderflow:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+</code></pre>
+<p>Fast checks run first so a lint error fails in seconds. The image job builds on every pull request, so a broken Dockerfile is caught before merge; day 6 adds the push to Amazon ECR and the deploy.</p>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>In an incident you’ll search logs by order ID, request ID and time range, so make those keys consistent across the API and the worker from the start. Ask the team what they already use (structlog, OpenTelemetry, Datadog, CloudWatch) and match it rather than inventing a new format.</p>
+</blockquote>
+<h2 id="hands-on-lab-60-min">Hands-on lab (60 min)</h2>
+<ol>
+<li>Add the JSON formatter and call <code>configure_logging</code> at start-up. Make a request and check <code>docker compose logs api</code> shows JSON with a request ID.</li>
+<li>Add <code>/healthz</code> and <code>/readyz</code>. Stop the database (<code>docker compose stop db</code>) and watch <code>/readyz</code> return 503 while <code>/healthz</code> stays 200.</li>
+<li>Add the worker skeleton and confirm <code>docker compose stop worker</code> logs “worker stopped” well before 10 seconds.</li>
+<li>Push the CI workflow to your orderflow repository and get it green. Then break a type on purpose and watch the Mypy step fail.</li>
+<li>Write a test for <code>JsonFormatter</code> with <code>caplog</code> or by formatting a <code>LogRecord</code> directly.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l12" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>Where should a service running on ECS write its logs?</legend>
+<label class="opt"><input type="radio" name="l12-q1" value="0"><span>To a file in the container</span></label>
+<label class="opt"><input type="radio" name="l12-q1" value="1"><span>To stdout and stderr, one JSON object per line, for the platform to ship to CloudWatch Logs</span></label>
+<label class="opt"><input type="radio" name="l12-q1" value="2"><span>Directly to S3</span></label>
+<label class="opt"><input type="radio" name="l12-q1" value="3"><span>To a database table</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Containers are disposable; the platform collects stdout. Structured lines make the logs queryable.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>The ALB health check points at <code>/readyz</code>, which queries the database. The database fails over for 30 seconds. What happens?</legend>
+<label class="opt"><input type="radio" name="l12-q2" value="0"><span>Only one target is affected</span></label>
+<label class="opt"><input type="radio" name="l12-q2" value="1"><span>Every target fails the check together, so the health signal no longer separates bad tasks from good ones</span></label>
+<label class="opt"><input type="radio" name="l12-q2" value="2"><span>The ALB restarts the database</span></label>
+<label class="opt"><input type="radio" name="l12-q2" value="3"><span>Nothing; ALBs ignore 503</span></label>
+<p class="why" hidden><strong class="verdict"></strong> A dependency outage looks like every task being broken. Point the ALB at a liveness check and track readiness separately.</p>
+</fieldset>
+<fieldset class="q" data-answer="2">
+<legend><span class="q-num">Question 3 of 4</span>Where do production secrets such as the database password come from?</legend>
+<label class="opt"><input type="radio" name="l12-q3" value="0"><span>A <code>.env</code> file committed to the repository</span></label>
+<label class="opt"><input type="radio" name="l12-q3" value="1"><span><code>ENV</code> lines in the Dockerfile</span></label>
+<label class="opt"><input type="radio" name="l12-q3" value="2"><span>A secrets store (Secrets Manager or Parameter Store) injected into the container at runtime</span></label>
+<label class="opt"><input type="radio" name="l12-q3" value="3"><span>Hard-coded defaults in <code>settings.py</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> Images and repositories are widely readable. The platform injects secrets when the task starts.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why run <code>alembic check</code> in CI?</legend>
+<label class="opt"><input type="radio" name="l12-q4" value="0"><span>It applies migrations to production</span></label>
+<label class="opt"><input type="radio" name="l12-q4" value="1"><span>It fails the build if the models changed without a matching migration</span></label>
+<label class="opt"><input type="radio" name="l12-q4" value="2"><span>It formats migration files</span></label>
+<label class="opt"><input type="radio" name="l12-q4" value="3"><span>It speeds up tests</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Drift between models and migrations is caught at review time instead of at deploy time.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://12factor.net/config" target="_blank" rel="noopener">The Twelve-Factor App: config and logs</a></li>
+<li><a href="https://docs.python.org/3/howto/logging-cookbook.html" target="_blank" rel="noopener">Python logging cookbook</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_QuerySyntax.html" target="_blank" rel="noopener">CloudWatch Logs Insights query syntax</a></li>
+<li><a href="https://docs.github.com/en/actions/use-cases-and-examples/using-containerized-services/about-service-containers" target="_blank" rel="noopener">GitHub Actions: service containers</a></li>
+<li><a href="https://github.com/astral-sh/setup-uv" target="_blank" rel="noopener">setup-uv action</a></li>
+</ul>
+
+  </div>
+  <aside class="callout" aria-labelledby="today-proj">
+  <p class="callout-kicker">Day 4 project</p>
+  <h2 id="today-proj"><a href="../projects/p4.html">Project 4: Containerise orderflow and add CI</a></h2>
+  <p>A multi-stage non-root image, a Compose stack with PostgreSQL, a local AWS emulator and an optional Kafka broker, JSON logs, health endpoints and a GitHub Actions pipeline. About 3 h.</p>
+</aside>
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 12 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d4-docker.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l11.html"><span>Previous: lesson 11</span>A local stack with Docker Compose</a><a class="next" href="../projects/p4.html"><span>Next: day 4 project</span>Containerise orderflow and add CI</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,111 @@
+# Quick reference: [task, command, note]. Rendered as one table per tool.
+uv and Python:
+  - [New package project, "uv init --package orderflow", "src layout, pyproject.toml, build backend"]
+  - [Pin the Python version, "uv python pin 3.13", "Writes .python-version"]
+  - [Add a dependency, "uv add \"fastapi[standard]\"", "Updates pyproject.toml and uv.lock"]
+  - [Add a dev dependency, "uv add --dev pytest mypy ruff", "Goes in [dependency-groups] dev"]
+  - [Install exactly the lock file, "uv sync --locked", "Fails if uv.lock is stale; use in CI"]
+  - [Run a tool in the project venv, "uv run pytest", "No need to activate .venv"]
+  - [Upgrade one package, "uv lock --upgrade-package sqlalchemy", "Then uv sync"]
+  - [Lint and fix, "uv run ruff check --fix .", "Format with uv run ruff format ."]
+
+Pytest:
+  - [Quiet run, "pytest -q", ""]
+  - ["Stop at first failure, rerun failures first", "pytest -x --lf", ""]
+  - [Select by name, "pytest -k \"pay and not flask\"", "Matches test and class names"]
+  - [Select by marker, "pytest -m \"not integration\"", "Register markers with --strict-markers"]
+  - [Coverage with missing lines, "pytest --cov=orderflow --cov-report=term-missing", "Add --cov-fail-under=85 in CI"]
+  - [Slowest tests, "pytest --durations=10", ""]
+  - [Run in parallel, "pytest -n auto", "Needs pytest-xdist; one DB per worker_id"]
+  - [Show print output, "pytest -s", "Or use capsys in the test"]
+
+Mypy:
+  - [Check the configured files, "mypy", "Reads [tool.mypy] from pyproject.toml"]
+  - [Strict mode, "strict = true", "In [tool.mypy]; enables the full set of checks"]
+  - [Ask for a type, "reveal_type(order.total())", "Printed during the check; remove afterwards"]
+  - [Silence one error, "# type: ignore[attr-defined]", "Always with a code; strict flags unused ignores"]
+  - [Untyped library, "[[tool.mypy.overrides]] module = [\"lib.*\"] ignore_missing_imports = true", "Or install stubs, e.g. boto3-stubs[s3,sqs]"]
+  - [Exhaustive match, "assert_never(value)", "Errors if an enum member isn't handled"]
+
+FastAPI and Flask:
+  - [FastAPI dev server, "fastapi dev src/orderflow/api.py", "Auto-reload; docs at /docs"]
+  - [FastAPI production, "uvicorn orderflow.api:app --host 0.0.0.0 --port 8000 --workers 2", "Or fastapi run"]
+  - [Override a dependency in tests, "app.dependency_overrides[get_repo] = lambda: fake", "Clear in teardown"]
+  - [Query parameter with limits, "limit: Annotated[int, Query(ge=1, le=100)] = 20", ""]
+  - [Run sync code from async, "await asyncio.to_thread(fn, *args)", "Or make the endpoint a plain def"]
+  - [Flask dev server, "flask --app \"orderflow.flask_app:create_app()\" run --debug", ""]
+  - [Flask production, "gunicorn -w 2 -b 0.0.0.0:5001 \"orderflow.flask_app:create_app()\"", "WSGI server"]
+  - [Flask test client, "create_app(fake).test_client()", "client.post(\"/orders\", json=...)"]
+
+PostgreSQL:
+  - [Open psql in Compose, "docker compose exec db psql -U app orderflow", ""]
+  - [Describe a table, "\\d orders", "\\dt tables, \\di indexes, \\x expanded, \\timing"]
+  - [Query plan with timing, "EXPLAIN (ANALYZE, BUFFERS) SELECT ...", "ANALYZE runs the query"]
+  - [Lock rows for update, "SELECT ... FOR UPDATE", "Add SKIP LOCKED for work queues"]
+  - [Conditional state change, "UPDATE orders SET status='paid' WHERE id=$1 AND status='pending' RETURNING id", "Zero rows = conflict"]
+  - [Index without blocking writes, "CREATE INDEX CONCURRENTLY ...", "Not inside a transaction"]
+  - [Running queries, "SELECT pid, state, now() - xact_start, query FROM pg_stat_activity", "Look for idle in transaction"]
+  - [Statement timeout for the app, "ALTER ROLE app SET statement_timeout = '5s'", ""]
+
+SQLAlchemy and Alembic:
+  - [Engine with psycopg 3, "create_engine(\"postgresql+psycopg://...\", pool_pre_ping=True)", "One per process"]
+  - [Typed query, "session.scalars(select(OrderRow).where(OrderRow.customer_id == c)).all()", "2.0 style"]
+  - [Avoid N+1, ".options(selectinload(OrderRow.items))", ""]
+  - [Row lock, "select(OrderRow).where(...).with_for_update()", "skip_locked=True for queues"]
+  - [New migration, "alembic revision --autogenerate -m \"message\"", "Always read the generated file"]
+  - [Apply and roll back, "alembic upgrade head / alembic downgrade -1", ""]
+  - [Detect model drift, "alembic check", "Good in CI"]
+
+Docker and Compose:
+  - [Build an image, "docker build -t orderflow:dev .", "BuildKit is the default builder"]
+  - [Build for Graviton, "docker buildx build --platform linux/arm64 -t repo/orderflow:sha --push .", ""]
+  - [Layer sizes, "docker history orderflow:dev", ""]
+  - [Start the stack, "docker compose up -d --build", ""]
+  - [Follow logs, "docker compose logs -f api worker", ""]
+  - [One-off command, "docker compose run --rm api pytest", ""]
+  - [Optional services, "docker compose --profile kafka up -d", ""]
+  - [Reset everything, "docker compose down -v", "Deletes volumes too"]
+
+SQS:
+  - [Point the CLI at moto, "export AWS_ENDPOINT_URL=http://localhost:5000", "Plus region and dummy keys"]
+  - [Send, "aws sqs send-message --queue-url $Q --message-body '{...}'", ""]
+  - [Receive with long polling, "aws sqs receive-message --queue-url $Q --wait-time-seconds 20 --max-number-of-messages 10", ""]
+  - [Queue depth, "aws sqs get-queue-attributes --queue-url $Q --attribute-names ApproximateNumberOfMessages", ""]
+  - [Redrive the DLQ, "aws sqs start-message-move-task --source-arn $DLQ_ARN", "Moves back to the source queue"]
+  - [boto3 long poll, "sqs.receive_message(QueueUrl=q, WaitTimeSeconds=20, MaxNumberOfMessages=10)", "read_timeout must exceed 20 s"]
+  - [Test without AWS, "@mock_aws", "From moto"]
+
+Kafka:
+  - [Create a topic, "kafka-topics.sh --bootstrap-server kafka:19092 --create --topic orders.events --partitions 3", "In the apache/kafka image: /opt/kafka/bin"]
+  - [Produce keyed records, "kafka-console-producer.sh ... --property parse.key=true --property key.separator=:", ""]
+  - [Consume as a group, "kafka-console-consumer.sh ... --group demo --property print.key=true", ""]
+  - [Lag per partition, "kafka-consumer-groups.sh --bootstrap-server kafka:19092 --describe --group demo", ""]
+  - [Rewind a stopped group, "kafka-consumer-groups.sh ... --group demo --reset-offsets --to-earliest --topic orders.events --execute", ""]
+  - [Idempotent producer (Python), "Producer({\"enable.idempotence\": True, ...})", "Off by default in librdkafka"]
+  - [Manual commit (Python), "consumer.commit(message=msg, asynchronous=False)", "With enable.auto.commit False"]
+
+S3:
+  - [List a prefix, "aws s3 ls s3://bucket/invoices/2026/12/", ""]
+  - [Copy up and down, "aws s3 cp file.csv s3://bucket/key.csv", "aws s3 sync for folders"]
+  - [Presigned download, "s3.generate_presigned_url(\"get_object\", Params={...}, ExpiresIn=900)", "Valid while the signing credentials are"]
+  - [Presigned upload with limits, "s3.generate_presigned_post(..., Conditions=[[\"content-length-range\", 1, 5242880]])", ""]
+  - [Stream a large object, "for chunk in body.iter_chunks(1024 * 1024): ...", "Never .read() a huge object"]
+  - [List everything, "s3.get_paginator(\"list_objects_v2\").paginate(Bucket=b, Prefix=p)", "Pages of 1,000"]
+
+Terraform:
+  - [Initialise, "terraform init", "Downloads providers, configures the backend"]
+  - [Format and validate, "terraform fmt -recursive && terraform validate", ""]
+  - [Save a plan, "terraform plan -out=tfplan", "Read every -/+ line"]
+  - [Apply the saved plan, "terraform apply tfplan", ""]
+  - [Pass a variable, "terraform apply -var image_tag=$(git rev-parse --short HEAD)", ""]
+  - [Inspect state, "terraform state list / terraform state show ADDRESS", ""]
+  - [Read an output, "terraform output -raw alb_url", ""]
+  - [Tear down, "terraform destroy", "End every lab with it"]
+
+AWS and ECS:
+  - [Who am I, "aws sts get-caller-identity", ""]
+  - [Log in to ECR, "aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY", ""]
+  - [Force a redeploy, "aws ecs update-service --cluster c --service api --force-new-deployment", ""]
+  - [Why did a task stop, "aws ecs describe-tasks --cluster c --tasks $TASK --query 'tasks[0].stoppedReason'", ""]
+  - [Run a one-off task, "aws ecs run-task --cluster c --task-definition worker --overrides '{...}' ...", "Migrations"]
+  - [Tail logs, "aws logs tail /ecs/orderflow-dev --follow", ""]

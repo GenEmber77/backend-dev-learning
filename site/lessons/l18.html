@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 18: Deploying orderflow to AWS with Terraform | Backend in 7</title>
+<meta name="description" content="ECR, ECS Fargate behind an ALB, RDS PostgreSQL with a managed secret, task and execution roles, a migration task, logs, and a GitHub Actions deploy with OIDC; then cost and teardown.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#E8730C" data-lesson-page="18">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class=""></span><span class="on"></span></div>
+    <p class="day-where"><a href="../index.html#day6">Day 6: S3 and Terraform on AWS</a> · lesson 3 of 3</p>
+    <h1><span class="day-n">Lesson 18</span> Deploying orderflow to AWS with Terraform</h1>
+    <p class="lede">ECR, ECS Fargate behind an ALB, RDS PostgreSQL with a managed secret, task and execution roles, a migration task, logs, and a GitHub Actions deploy with OIDC; then cost and teardown.</p>
+    <div class="facts">
+      <span class="fact">About 2.5 h</span>
+      <a class="fact proj" href="../projects/p6.html">Builds towards project 6</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Amazon ECR</li><li>ECS Fargate</li><li>ALB</li><li>RDS PostgreSQL</li><li>Secrets Manager</li><li>IAM</li><li>CloudWatch Logs</li><li>GitHub OIDC</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l16.html#video">lesson 16</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>This is where every piece of the week meets: the image from day 4, the database from day 3, the queue and bucket from days 5 and 6, all described in Terraform. Being able to explain this architecture, and to say what each IAM role is for, is a strong signal in an interview for this job.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Amazon ECR</strong> stores your images. Tag with the git SHA and make tags immutable.</li>
+<li><strong>ECS Fargate</strong> runs containers without servers. A <strong>task definition</strong> describes containers (image, CPU, memory, environment, secrets, logs); a <strong>service</strong> keeps N tasks running, registers them with a load balancer and rolls out new versions. Each task gets its own network interface (<code>awsvpc</code> mode) and security group.</li>
+<li><strong>Two IAM roles per task:</strong>
+<ul>
+<li>The <strong>execution role</strong> is used <em>by ECS</em> to start the task: pull from ECR, write logs, read the secrets it injects.</li>
+<li>The <strong>task role</strong> is used <em>by your code</em> through the SDK: SQS, S3 and anything else the app calls. Least privilege goes here.</li>
+</ul>
+</li>
+<li><strong>RDS PostgreSQL</strong> with <code>manage_master_user_password</code> keeps the password in Secrets Manager, rotated by RDS. ECS injects one key of that JSON secret as an environment variable.</li>
+<li><strong>ALB</strong> routes HTTP to healthy tasks; its target group checks <code>/healthz</code>.</li>
+<li><strong>Networking for the lab:</strong> the default VPC has only public subnets, so tasks get public IPs to reach ECR without a NAT gateway, while security groups allow traffic only from the ALB. Production uses private subnets with NAT or VPC endpoints.</li>
+</ul>
+<pre><code class="language-text">Internet -&gt; ALB (SG: 80 from anywhere) -&gt; ECS service &quot;api&quot; (SG: 8000 from ALB only)
+                                            |-&gt; RDS PostgreSQL (SG: 5432 from app SG only)
+            ECS service &quot;worker&quot; -----------|-&gt; SQS queue + DLQ
+                                            |-&gt; S3 invoices bucket
+            One-off ECS task: alembic upgrade head
+            Logs from every container -&gt; CloudWatch Logs
+</code></pre>
+<h2 id="tutorial-the-terraform">Tutorial: the Terraform</h2>
+<p>Add these to <code>infra/envs/dev</code> alongside yesterday’s queue and bucket. Add <code>variable &quot;image_tag&quot; { type = string }</code> to <code>variables.tf</code>.</p>
+<p><strong>The application reads the password separately.</strong> RDS’s secret holds the username and password as JSON, so ECS injects only the password; the settings put it into the URL:</p>
+<pre><code class="language-python"># src/orderflow/settings.py (additions)
+from sqlalchemy.engine import make_url
+
+
+class Settings(BaseSettings):
+    ...
+    db_password: str | None = None         # ORDERFLOW_DB_PASSWORD, injected by ECS
+
+    @property
+    def sqlalchemy_url(self) -&gt; str:
+        url = make_url(self.database_url)
+        if self.db_password:
+            url = url.set(password=self.db_password)
+        return url.render_as_string(hide_password=False)
+</code></pre>
+<p>Use <code>get_settings().sqlalchemy_url</code> in <code>database.py</code> and <code>migrations/env.py</code> from now on.</p>
+<pre><code class="language-hcl"># network.tf: the default VPC, and three security groups
+data &quot;aws_vpc&quot; &quot;default&quot; {
+  default = true
+}
+
+data &quot;aws_subnets&quot; &quot;default&quot; {
+  filter {
+    name   = &quot;vpc-id&quot;
+    values = [data.aws_vpc.default.id]
+  }
+}
+
+resource &quot;aws_security_group&quot; &quot;alb&quot; {
+  name   = &quot;${local.name}-alb&quot;
+  vpc_id = data.aws_vpc.default.id
+}
+
+resource &quot;aws_vpc_security_group_ingress_rule&quot; &quot;alb_http&quot; {
+  security_group_id = aws_security_group.alb.id
+  cidr_ipv4         = &quot;0.0.0.0/0&quot;
+  from_port         = 80
+  to_port           = 80
+  ip_protocol       = &quot;tcp&quot;
+}
+
+resource &quot;aws_security_group&quot; &quot;app&quot; {
+  name   = &quot;${local.name}-app&quot;
+  vpc_id = data.aws_vpc.default.id
+}
+
+resource &quot;aws_vpc_security_group_ingress_rule&quot; &quot;app_from_alb&quot; {
+  security_group_id            = aws_security_group.app.id
+  referenced_security_group_id = aws_security_group.alb.id
+  from_port                    = 8000
+  to_port                      = 8000
+  ip_protocol                  = &quot;tcp&quot;
+}
+
+resource &quot;aws_security_group&quot; &quot;db&quot; {
+  name   = &quot;${local.name}-db&quot;
+  vpc_id = data.aws_vpc.default.id
+}
+
+resource &quot;aws_vpc_security_group_ingress_rule&quot; &quot;db_from_app&quot; {
+  security_group_id            = aws_security_group.db.id
+  referenced_security_group_id = aws_security_group.app.id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = &quot;tcp&quot;
+}
+
+resource &quot;aws_vpc_security_group_egress_rule&quot; &quot;all_out&quot; {
+  for_each          = { alb = aws_security_group.alb.id, app = aws_security_group.app.id }
+  security_group_id = each.value
+  cidr_ipv4         = &quot;0.0.0.0/0&quot;
+  ip_protocol       = &quot;-1&quot;
+}
+</code></pre>
+<pre><code class="language-hcl"># database.tf
+resource &quot;aws_db_subnet_group&quot; &quot;db&quot; {
+  name       = local.name
+  subnet_ids = data.aws_subnets.default.ids
+}
+
+resource &quot;aws_db_instance&quot; &quot;db&quot; {
+  identifier                  = local.name
+  engine                      = &quot;postgres&quot;
+  engine_version              = &quot;17&quot;
+  instance_class              = &quot;db.t4g.micro&quot;
+  allocated_storage           = 20
+  storage_encrypted           = true
+  db_name                     = &quot;orderflow&quot;
+  username                    = &quot;orderflow&quot;
+  manage_master_user_password = true # password lives in Secrets Manager
+  db_subnet_group_name        = aws_db_subnet_group.db.name
+  vpc_security_group_ids      = [aws_security_group.db.id]
+  publicly_accessible         = false
+  backup_retention_period     = 1
+  skip_final_snapshot         = true  # lab only
+  deletion_protection         = false # lab only; true in production
+}
+</code></pre>
+<pre><code class="language-hcl"># iam.tf
+data &quot;aws_iam_policy_document&quot; &quot;ecs_tasks_assume&quot; {
+  statement {
+    actions = [&quot;sts:AssumeRole&quot;]
+    principals {
+      type        = &quot;Service&quot;
+      identifiers = [&quot;ecs-tasks.amazonaws.com&quot;]
+    }
+  }
+}
+
+# Used by ECS to start tasks: pull images, write logs, read the injected secret
+resource &quot;aws_iam_role&quot; &quot;execution&quot; {
+  name               = &quot;${local.name}-execution&quot;
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource &quot;aws_iam_role_policy_attachment&quot; &quot;execution&quot; {
+  role       = aws_iam_role.execution.name
+  policy_arn = &quot;arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy&quot;
+}
+
+data &quot;aws_iam_policy_document&quot; &quot;execution_secret&quot; {
+  statement {
+    actions   = [&quot;secretsmanager:GetSecretValue&quot;]
+    resources = [aws_db_instance.db.master_user_secret[0].secret_arn]
+  }
+}
+
+resource &quot;aws_iam_role_policy&quot; &quot;execution_secret&quot; {
+  role   = aws_iam_role.execution.id
+  policy = data.aws_iam_policy_document.execution_secret.json
+}
+
+# Used by your code through boto3
+resource &quot;aws_iam_role&quot; &quot;task&quot; {
+  name               = &quot;${local.name}-task&quot;
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+data &quot;aws_iam_policy_document&quot; &quot;task&quot; {
+  statement {
+    actions = [&quot;sqs:SendMessage&quot;, &quot;sqs:ReceiveMessage&quot;, &quot;sqs:DeleteMessage&quot;,
+    &quot;sqs:ChangeMessageVisibility&quot;, &quot;sqs:GetQueueUrl&quot;, &quot;sqs:GetQueueAttributes&quot;]
+    resources = [aws_sqs_queue.main[&quot;events&quot;].arn]
+  }
+  statement {
+    actions   = [&quot;s3:PutObject&quot;, &quot;s3:GetObject&quot;]
+    resources = [&quot;${aws_s3_bucket.invoices.arn}/invoices/*&quot;]
+  }
+}
+
+resource &quot;aws_iam_role_policy&quot; &quot;task&quot; {
+  role   = aws_iam_role.task.id
+  policy = data.aws_iam_policy_document.task.json
+}
+</code></pre>
+<pre><code class="language-hcl"># ecs.tf
+resource &quot;aws_ecr_repository&quot; &quot;app&quot; {
+  name                 = &quot;orderflow&quot;
+  image_tag_mutability = &quot;IMMUTABLE&quot;
+  force_delete         = true # lab only
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource &quot;aws_cloudwatch_log_group&quot; &quot;app&quot; {
+  name              = &quot;/ecs/${local.name}&quot;
+  retention_in_days = 14
+}
+
+resource &quot;aws_ecs_cluster&quot; &quot;main&quot; {
+  name = local.name
+}
+
+locals {
+  image = &quot;${aws_ecr_repository.app.repository_url}:${var.image_tag}&quot;
+  container_common = {
+    image     = local.image
+    essential = true
+    environment = [
+      { name = &quot;ORDERFLOW_DATABASE_URL&quot;, value = &quot;postgresql+psycopg://orderflow@${aws_db_instance.db.address}:5432/orderflow&quot; },
+      { name = &quot;ORDERFLOW_EVENTS_QUEUE&quot;, value = aws_sqs_queue.main[&quot;events&quot;].name },
+      { name = &quot;ORDERFLOW_INVOICE_BUCKET&quot;, value = aws_s3_bucket.invoices.bucket },
+    ]
+    secrets = [
+      { name = &quot;ORDERFLOW_DB_PASSWORD&quot;, valueFrom = &quot;${aws_db_instance.db.master_user_secret[0].secret_arn}:password::&quot; },
+    ]
+    logConfiguration = {
+      logDriver = &quot;awslogs&quot;
+      options = {
+        &quot;awslogs-group&quot;         = aws_cloudwatch_log_group.app.name
+        &quot;awslogs-region&quot;        = var.region
+        &quot;awslogs-stream-prefix&quot; = &quot;orderflow&quot;
+      }
+    }
+  }
+}
+
+resource &quot;aws_ecs_task_definition&quot; &quot;api&quot; {
+  family                   = &quot;${local.name}-api&quot;
+  requires_compatibilities = [&quot;FARGATE&quot;]
+  network_mode             = &quot;awsvpc&quot;
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
+  runtime_platform {
+    operating_system_family = &quot;LINUX&quot;
+    cpu_architecture        = &quot;ARM64&quot; # Graviton; build the image with --platform linux/arm64
+  }
+  container_definitions = jsonencode([merge(local.container_common, {
+    name         = &quot;api&quot;
+    portMappings = [{ containerPort = 8000, protocol = &quot;tcp&quot; }]
+  })])
+}
+
+resource &quot;aws_ecs_task_definition&quot; &quot;worker&quot; {
+  family                   = &quot;${local.name}-worker&quot;
+  requires_compatibilities = [&quot;FARGATE&quot;]
+  network_mode             = &quot;awsvpc&quot;
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
+  runtime_platform {
+    operating_system_family = &quot;LINUX&quot;
+    cpu_architecture        = &quot;ARM64&quot;
+  }
+  container_definitions = jsonencode([merge(local.container_common, {
+    name        = &quot;worker&quot;
+    command     = [&quot;python&quot;, &quot;-m&quot;, &quot;orderflow.worker&quot;]
+    stopTimeout = 60 # long polling (20 s) plus one batch of work
+  })])
+}
+
+resource &quot;aws_lb&quot; &quot;api&quot; {
+  name               = local.name
+  load_balancer_type = &quot;application&quot;
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = data.aws_subnets.default.ids
+}
+
+resource &quot;aws_lb_target_group&quot; &quot;api&quot; {
+  name                 = local.name
+  port                 = 8000
+  protocol             = &quot;HTTP&quot;
+  target_type          = &quot;ip&quot;
+  vpc_id               = data.aws_vpc.default.id
+  deregistration_delay = 30
+  health_check {
+    path                = &quot;/healthz&quot;
+    matcher             = &quot;200&quot;
+    interval            = 15
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+}
+
+resource &quot;aws_lb_listener&quot; &quot;http&quot; {
+  load_balancer_arn = aws_lb.api.arn
+  port              = 80
+  protocol          = &quot;HTTP&quot;
+  default_action {
+    type             = &quot;forward&quot;
+    target_group_arn = aws_lb_target_group.api.arn
+  }
+}
+
+resource &quot;aws_ecs_service&quot; &quot;api&quot; {
+  name            = &quot;api&quot;
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.api.arn
+  desired_count   = 2
+  launch_type     = &quot;FARGATE&quot;
+  network_configuration {
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = true # lab: no NAT gateway in the default VPC
+  }
+  load_balancer {
+    target_group_arn = aws_lb_target_group.api.arn
+    container_name   = &quot;api&quot;
+    container_port   = 8000
+  }
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true # a release whose tasks keep failing rolls itself back
+  }
+  depends_on = [aws_lb_listener.http]
+}
+
+resource &quot;aws_ecs_service&quot; &quot;worker&quot; {
+  name            = &quot;worker&quot;
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.worker.arn
+  desired_count   = 1
+  launch_type     = &quot;FARGATE&quot;
+  network_configuration {
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = true
+  }
+}
+
+output &quot;alb_url&quot; {
+  value = &quot;http://${aws_lb.api.dns_name}&quot;
+}
+
+output &quot;migration_network&quot; {
+  value = &quot;awsvpcConfiguration={subnets=[${join(&quot;,&quot;, data.aws_subnets.default.ids)}],securityGroups=[${aws_security_group.app.id}],assignPublicIp=ENABLED}&quot;
+}
+</code></pre>
+<h3 id="first-deploy-by-hand">First deploy, by hand</h3>
+<pre><code class="language-bash">cd infra/envs/dev
+REGION=ap-southeast-2
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com
+TAG=$(git rev-parse --short HEAD)
+
+terraform apply -target=aws_ecr_repository.app -var image_tag=$TAG   # the repository must exist first
+aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+docker buildx build --platform linux/arm64 -t $REGISTRY/orderflow:$TAG --push ../../..
+terraform apply -var image_tag=$TAG
+
+# migrations: a one-off task from the worker definition with a different command
+TASK=$(aws ecs run-task --cluster orderflow-dev --launch-type FARGATE \
+  --task-definition orderflow-dev-worker \
+  --network-configuration &quot;$(terraform output -raw migration_network)&quot; \
+  --overrides '{&quot;containerOverrides&quot;:[{&quot;name&quot;:&quot;worker&quot;,&quot;command&quot;:[&quot;alembic&quot;,&quot;upgrade&quot;,&quot;head&quot;]}]}' \
+  --query 'tasks[0].taskArn' --output text)
+aws ecs wait tasks-stopped --cluster orderflow-dev --tasks $TASK
+aws ecs describe-tasks --cluster orderflow-dev --tasks $TASK --query 'tasks[0].containers[0].exitCode'
+
+curl &quot;$(terraform output -raw alb_url)/healthz&quot;
+aws logs tail /ecs/orderflow-dev --follow
+</code></pre>
+<h3 id="deploys-from-ci-without-stored-keys">Deploys from CI, without stored keys</h3>
+<p>GitHub Actions gets short-lived AWS credentials through OpenID Connect. In Terraform, trust GitHub’s identity provider and only your repository’s <code>main</code> branch:</p>
+<pre><code class="language-hcl">resource &quot;aws_iam_openid_connect_provider&quot; &quot;github&quot; {
+  url            = &quot;https://token.actions.githubusercontent.com&quot;
+  client_id_list = [&quot;sts.amazonaws.com&quot;]
+}
+
+data &quot;aws_iam_policy_document&quot; &quot;github_assume&quot; {
+  statement {
+    actions = [&quot;sts:AssumeRoleWithWebIdentity&quot;]
+    principals {
+      type        = &quot;Federated&quot;
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+    condition {
+      test     = &quot;StringEquals&quot;
+      variable = &quot;token.actions.githubusercontent.com:aud&quot;
+      values   = [&quot;sts.amazonaws.com&quot;]
+    }
+    condition {
+      test     = &quot;StringLike&quot;
+      variable = &quot;token.actions.githubusercontent.com:sub&quot;
+      values   = [&quot;repo:GenEmber77/orderflow:ref:refs/heads/main&quot;]
+    }
+  }
+}
+
+resource &quot;aws_iam_role&quot; &quot;github_deploy&quot; {
+  name               = &quot;${local.name}-github-deploy&quot;
+  assume_role_policy = data.aws_iam_policy_document.github_assume.json
+}
+# attach the permissions the deploy needs: ECR push, ECS, and Terraform's state bucket
+</code></pre>
+<pre><code class="language-yaml"># .github/workflows/deploy.yml
+name: deploy
+on:
+  push: {branches: [main]}
+permissions:
+  id-token: write          # lets the job request an OIDC token
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/orderflow-dev-github-deploy
+          aws-region: ap-southeast-2
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - run: docker buildx build --platform linux/arm64 --push -t ${{ steps.ecr.outputs.registry }}/orderflow:${{ github.sha }} .
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform -chdir=infra/envs/dev init
+      - run: terraform -chdir=infra/envs/dev apply -auto-approve -var image_tag=${{ github.sha }}
+</code></pre>
+<p>A mature pipeline adds: run the migration task and wait for it before <code>apply</code>, post the plan on pull requests, and require approval before production.</p>
+<h3 id="other-ways-to-run-it">Other ways to run it</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Fits when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ECS Fargate (this lesson)</td>
+<td>Long-running APIs and workers, steady traffic, containers you already build</td>
+</tr>
+<tr>
+<td>Lambda + API Gateway (FastAPI through the Mangum adapter, workers as SQS-triggered functions)</td>
+<td>Spiky or low traffic, pay per request; watch cold starts, the 15-minute limit and database connection counts (RDS Proxy)</td>
+</tr>
+<tr>
+<td>EKS (Kubernetes)</td>
+<td>The company already standardises on Kubernetes</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="cost-and-teardown">Cost and teardown</h3>
+<p>A small lab stack (an ALB, a <code>db.t4g.micro</code> instance, three small Fargate tasks, public IPv4 addresses, logs) costs a few US dollars per day in Sydney. Apply in the morning, destroy in the evening:</p>
+<pre><code class="language-bash">terraform destroy -var image_tag=$TAG
+</code></pre>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>If tasks start and stop in a loop, look at the stopped task’s reason in the ECS console or <code>aws ecs describe-tasks</code>: <code>CannotPullContainerError</code> (image tag or network to ECR), <code>ResourceInitializationError</code> (secrets the execution role can’t read), or the container’s exit code plus its last log lines. If tasks run but the target group says unhealthy, check the security group from ALB to app and the health-check path.</p>
+</blockquote>
+<h2 id="hands-on-lab-2-h-in-your-sandbox-account">Hands-on lab (2 h, in your sandbox account)</h2>
+<ol>
+<li>Add the settings change and switch <code>database.py</code> and <code>env.py</code> to <code>sqlalchemy_url</code>; run the tests again.</li>
+<li>Add the Terraform files, then do the first deploy by hand as above.</li>
+<li>Create an order through the ALB URL, pay it, and find the invoice in S3 and the log lines in CloudWatch for that order ID.</li>
+<li>Stop one API task in the console and watch the service replace it while the ALB keeps answering.</li>
+<li>Deploy a broken image (a typo in <code>CMD</code>) and watch the circuit breaker roll back.</li>
+<li><code>terraform destroy</code>, and confirm in the console that nothing billable is left.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l18" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>The worker gets <code>AccessDenied</code> calling <code>sqs:ReceiveMessage</code>. Which role needs the permission?</legend>
+<label class="opt"><input type="radio" name="l18-q1" value="0"><span>The ECS execution role</span></label>
+<label class="opt"><input type="radio" name="l18-q1" value="1"><span>The ECS task role</span></label>
+<label class="opt"><input type="radio" name="l18-q1" value="2"><span>The ALB’s role</span></label>
+<label class="opt"><input type="radio" name="l18-q1" value="3"><span>The GitHub deploy role</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Calls made by your code through the SDK use the task role. The execution role is for ECS itself.</p>
+</fieldset>
+<fieldset class="q" data-answer="0">
+<legend><span class="q-num">Question 2 of 4</span>Tasks fail with <code>ResourceInitializationError: unable to pull secrets</code>. Which role is missing a permission?</legend>
+<label class="opt"><input type="radio" name="l18-q2" value="0"><span>The execution role needs <code>secretsmanager:GetSecretValue</code> on the secret</span></label>
+<label class="opt"><input type="radio" name="l18-q2" value="1"><span>The task role needs <code>secretsmanager:GetSecretValue</code></span></label>
+<label class="opt"><input type="radio" name="l18-q2" value="2"><span>The ALB needs access to Secrets Manager</span></label>
+<label class="opt"><input type="radio" name="l18-q2" value="3"><span>RDS needs <code>ecs:RunTask</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> ECS reads injected secrets before your code starts, using the execution role.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>How does the pipeline authenticate to AWS without stored access keys?</legend>
+<label class="opt"><input type="radio" name="l18-q3" value="0"><span>It uses the root account’s keys from a GitHub secret</span></label>
+<label class="opt"><input type="radio" name="l18-q3" value="1"><span>GitHub’s OIDC token is exchanged for a short-lived role session, restricted to the repository and branch</span></label>
+<label class="opt"><input type="radio" name="l18-q3" value="2"><span>ECR issues a permanent password</span></label>
+<label class="opt"><input type="radio" name="l18-q3" value="3"><span>Terraform Cloud injects keys automatically</span></label>
+<p class="why" hidden><strong class="verdict"></strong> <code>configure-aws-credentials</code> with <code>role-to-assume</code> and <code>id-token: write</code> performs <code>AssumeRoleWithWebIdentity</code>.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why are migrations run as a one-off task rather than at API start-up?</legend>
+<label class="opt"><input type="radio" name="l18-q4" value="0"><span>Fargate can’t run Alembic inside a service</span></label>
+<label class="opt"><input type="radio" name="l18-q4" value="1"><span>Several API tasks would race to migrate, and a failed migration would crash-loop the service instead of stopping the release</span></label>
+<label class="opt"><input type="radio" name="l18-q4" value="2"><span>Migrations need the ALB</span></label>
+<label class="opt"><input type="radio" name="l18-q4" value="3"><span>ECS services can’t reach RDS</span></label>
+<p class="why" hidden><strong class="verdict"></strong> One controlled run, checked for success before new code starts.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html" target="_blank" rel="noopener">Amazon ECS task execution IAM role</a> and <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html" target="_blank" rel="noopener">task IAM role</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html" target="_blank" rel="noopener">Passing Secrets Manager secrets to ECS containers</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html" target="_blank" rel="noopener">RDS password management with Secrets Manager</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html" target="_blank" rel="noopener">ECS deployment circuit breaker</a></li>
+<li><a href="https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services" target="_blank" rel="noopener">Configuring OpenID Connect in AWS for GitHub Actions</a></li>
+<li><a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ecs_task_definition" target="_blank" rel="noopener">Terraform AWS provider: aws_ecs_task_definition</a></li>
+</ul>
+
+  </div>
+  <aside class="callout" aria-labelledby="today-proj">
+  <p class="callout-kicker">Day 6 project</p>
+  <h2 id="today-proj"><a href="../projects/p6.html">Project 6: Invoices in S3 and orderflow on AWS with Terraform</a></h2>
+  <p>Generate invoices into S3 with presigned downloads, then deploy the API, worker, database, queue and bucket to AWS with Terraform and a GitHub Actions pipeline using OIDC. About 4–6 h.</p>
+</aside>
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 18 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d6-aws.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l17.html"><span>Previous: lesson 17</span>Terraform fundamentals</a><a class="next" href="../projects/p6.html"><span>Next: day 6 project</span>Invoices in S3 and orderflow on AWS with Terraform</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

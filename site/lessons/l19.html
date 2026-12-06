@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 19: A testing strategy that scales | Backend in 7</title>
+<meta name="description" content="What to test at each level of a service like orderflow, fakes versus mocks, property-based tests with Hypothesis, async tests, time and HTTP in tests, parallel runs, flaky tests and Mypy across a large codebase.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#5E8F12" data-lesson-page="19">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class="on"></span><span class=""></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day7">Day 7: Production and the interview</a> · lesson 1 of 3</p>
+    <h1><span class="day-n">Lesson 19</span> A testing strategy that scales</h1>
+    <p class="lede">What to test at each level of a service like orderflow, fakes versus mocks, property-based tests with Hypothesis, async tests, time and HTTP in tests, parallel runs, flaky tests and Mypy across a large codebase.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p7.html">Builds towards project 7</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Pytest</li><li>Hypothesis</li><li>AnyIO pytest plugin</li><li>httpx ASGITransport</li><li>respx</li><li>pytest-xdist</li></ul></div>
+  </header>
+  <figure class="video" id="video">
+  <video controls preload="none" playsinline poster="../videos/v7.jpg" src="../videos/v7.mp4"></video>
+  <figcaption><strong>Ready for production, ready for the interview</strong> <span class="dur">1:19</span></figcaption>
+  <details class="transcript"><summary>Read the transcript</summary><p>The last day turns working code into a service people trust, and into answers that land in an interview.</p><p>Most tests are fast and pure: money, state changes, invoices.</p><p>API tests check status codes and validation, with fake repositories.</p><p>Integration tests prove the wiring against real PostgreSQL and an AWS emulator.</p><p>And a few end-to-end tests check the whole flow.</p><p>Bound every call, retry only what&#x27;s safe, and let clients retry a create without making duplicates.</p><p>Check that the caller owns what they ask for, and alarm on the symptoms customers feel.</p><p>Clarify what&#x27;s needed, then estimate volume and size. The numbers rule designs in or out.</p><p>Define the API and data, then draw the flow: load balancer, services, queue, storage.</p><p>Then go deep where it can break: duplicates, retries, scaling, security and cost.</p><p>Show the service you built, tell stories with numbers, and ask about how they ship and run software. Good luck.</p></details>
+</figure>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>By now you can write tests. The next level, and a common senior-level interview topic, is designing a suite: which tests to write at which level, how to keep a few thousand of them fast and trustworthy, and how to stop flaky tests from eroding everyone’s confidence.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Most tests should be fast and isolated.</strong> Push logic into plain functions and domain objects so it can be tested without HTTP, databases or AWS.</li>
+<li><strong>Fewer, broader tests at the edges</strong> prove the wiring: the API with a real database, the worker with a real queue emulator.</li>
+<li><strong>Test doubles:</strong>
+<ul>
+<li>a <strong>fake</strong> is a working lightweight implementation (<code>InMemoryOrders</code>);</li>
+<li>a <strong>stub</strong> returns canned answers;</li>
+<li>a <strong>mock</strong> records calls so you can assert on them.
+Prefer fakes for your own interfaces; mock only at the outer edges (email, payment providers), and assert on outcomes rather than call sequences.</li>
+</ul>
+</li>
+<li><strong>Property-based testing</strong> generates hundreds of inputs and checks rules that must always hold. It finds the edge cases you didn’t think of.</li>
+<li><strong>Determinism:</strong> inject the clock, seed randomness, never depend on test order or real network.</li>
+</ul>
+<h2 id="tutorial-the-orderflow-test-plan">Tutorial: the orderflow test plan</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Runs against</th>
+<th>Examples</th>
+<th>Share of tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unit</td>
+<td>Pure Python</td>
+<td>Money arithmetic, status transitions, invoice rendering, event models</td>
+<td>Most</td>
+</tr>
+<tr>
+<td>API</td>
+<td><code>TestClient</code> with fake repositories</td>
+<td>Status codes, validation, error mapping, auth</td>
+<td>Many</td>
+</tr>
+<tr>
+<td>Integration</td>
+<td>PostgreSQL in Docker, moto</td>
+<td>Repository queries, migrations, outbox and idempotency, S3 and SQS adapters</td>
+<td>Some</td>
+</tr>
+<tr>
+<td>Contract</td>
+<td>JSON Schema snapshots</td>
+<td><code>OrderEvent</code> shape, OpenAPI document</td>
+<td>A few</td>
+</tr>
+<tr>
+<td>End to end</td>
+<td>The Compose stack or a staging environment</td>
+<td>Create, pay, invoice appears</td>
+<td>A handful</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="property-based-tests-with-hypothesis">Property-based tests with Hypothesis</h3>
+<pre><code class="language-python"># tests/test_money_properties.py
+from decimal import Decimal
+
+from hypothesis import given
+from hypothesis import strategies as st
+
+from orderflow.domain import LineItem, Money, Order
+
+amounts = st.decimals(min_value=Decimal(&quot;0.01&quot;), max_value=Decimal(&quot;100000&quot;), places=2,
+                      allow_nan=False, allow_infinity=False)
+
+
+@given(amounts, amounts)
+def test_addition_is_commutative(a: Decimal, b: Decimal) -&gt; None:
+    assert Money(a) + Money(b) == Money(b) + Money(a)
+
+
+@given(st.lists(st.tuples(amounts, st.integers(min_value=1, max_value=100)), max_size=30))
+def test_total_equals_sum_of_lines(lines: list[tuple[Decimal, int]]) -&gt; None:
+    order = Order(customer_id=&quot;c-1&quot;,
+                  items=[LineItem(f&quot;SKU-{i}&quot;, qty, Money(p)) for i, (p, qty) in enumerate(lines)])
+    expected = sum((p * qty for p, qty in lines), Decimal(&quot;0&quot;))
+    assert order.total().amount == expected.quantize(Decimal(&quot;0.01&quot;))
+</code></pre>
+<p>When a property fails, Hypothesis shrinks the input to the smallest failing example and replays it on the next run.</p>
+<h3 id="time-inject-a-clock">Time: inject a clock</h3>
+<pre><code class="language-python">from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+Clock = Callable[[], datetime]
+
+
+def is_overdue(order: Order, now: Clock = lambda: datetime.now(UTC)) -&gt; bool:
+    return order.status is Status.PENDING and now() - order.created_at &gt; timedelta(hours=24)
+
+
+def test_pending_order_is_overdue_after_a_day() -&gt; None:
+    order = Order(customer_id=&quot;c-1&quot;, created_at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert is_overdue(order, now=lambda: datetime(2026, 12, 2, 1, tzinfo=UTC))
+    assert not is_overdue(order, now=lambda: datetime(2026, 12, 1, 23, tzinfo=UTC))
+</code></pre>
+<p>Libraries such as <code>time-machine</code> or <code>freezegun</code> can patch the clock globally when you can’t change the signature, but an injected clock is simpler and faster.</p>
+<h3 id="async-endpoints-and-outbound-http">Async endpoints and outbound HTTP</h3>
+<pre><code class="language-python">import httpx
+import pytest
+import respx
+
+from orderflow.demo_async import app
+
+
+@pytest.fixture
+def anyio_backend() -&gt; str:
+    return &quot;asyncio&quot;
+
+
+@pytest.mark.anyio
+async def test_awaiting_endpoint() -&gt; None:
+    transport = httpx.ASGITransport(app=app)            # calls the app in-process, no server
+    async with httpx.AsyncClient(transport=transport, base_url=&quot;http://test&quot;) as client:
+        response = await client.get(&quot;/awaiting&quot;)
+    assert response.status_code == 200
+
+
+@respx.mock
+def test_credit_check_handles_timeouts() -&gt; None:
+    respx.get(&quot;http://billing/api/credit/c-1&quot;).mock(side_effect=httpx.ConnectTimeout(&quot;slow&quot;))
+    with pytest.raises(httpx.ConnectTimeout):
+        httpx.get(&quot;http://billing/api/credit/c-1&quot;)
+</code></pre>
+<p>The <code>anyio</code> marker comes from the AnyIO pytest plugin, which is installed with FastAPI’s dependencies; <code>pytest-asyncio</code> is the other common choice. <code>ASGITransport</code> doesn’t run lifespan events, so set up any <code>app.state</code> the endpoint needs in the test, or use <code>TestClient</code> as a context manager for sync tests.</p>
+<h3 id="speed">Speed</h3>
+<ul>
+<li><code>pytest -n auto</code> (pytest-xdist) spreads tests across CPU cores. Integration tests then need one database per worker: use the <code>worker_id</code> fixture to name it (<code>orderflow_test_gw0</code>, <code>orderflow_test_gw1</code>, …).</li>
+<li><code>pytest --durations=10</code> lists the slowest tests.</li>
+<li>Session-scoped fixtures for expensive setup (containers, migrations); function-scoped transactions for isolation.</li>
+</ul>
+<h3 id="flaky-tests">Flaky tests</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Usual cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fails around midnight or month end</td>
+<td>Real clock</td>
+<td>Inject or freeze time</td>
+</tr>
+<tr>
+<td>Passes alone, fails in the full run</td>
+<td>Shared state between tests (globals, a DB row, <code>dependency_overrides</code> not cleared)</td>
+<td>Isolate with fixtures and rollback</td>
+</tr>
+<tr>
+<td>Fails one run in fifty</td>
+<td>Ordering assumptions (sets, dicts from the DB without <code>ORDER BY</code>), races with threads</td>
+<td>Sort before asserting, wait on conditions rather than <code>sleep</code></td>
+</tr>
+<tr>
+<td>Fails only in CI</td>
+<td>Network calls, timezone, missing env var</td>
+<td>Block the network in tests, set <code>TZ=UTC</code>, use <code>monkeypatch.setenv</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Quarantine a flaky test (mark it and open a ticket) the day you see it; don’t let the team learn to ignore red builds.</p>
+<h3 id="mypy-across-a-big-codebase">Mypy across a big codebase</h3>
+<ul>
+<li>Strict for new packages; per-module overrides for old ones, tightened over time.</li>
+<li>Type-check the tests too. They’re the first users of your APIs.</li>
+<li>Run Mypy in pre-commit and CI with the same configuration and the same version, pinned in the lock file.</li>
+<li>Treat <code>Any</code> from JSON, environment and SDK responses as untrusted: validate with Pydantic at the boundary.</li>
+</ul>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>“How would you test this?” in an interview is really “where would you put the seams?” Answer by moving logic out of handlers and adapters into pure functions, naming the few integration tests that prove the wiring, and saying how you keep the suite fast enough that people run it before every push.</p>
+</blockquote>
+<h2 id="hands-on-lab-60-min">Hands-on lab (60 min)</h2>
+<ol>
+<li><code>uv add --dev hypothesis respx pytest-xdist</code> and write the two property tests. Break <code>Money.rounded</code> (round half down) and watch Hypothesis find a counterexample.</li>
+<li>Refactor one time-dependent function to take a clock and test both sides of the boundary.</li>
+<li>Run the whole suite with <code>-n auto</code> and <code>--durations=10</code>. Make the integration fixtures use one database per xdist worker.</li>
+<li>Write a contract test: compare <code>OrderEvent.model_json_schema()</code> with a JSON file in <code>tests/contracts/</code>, and regenerate the file deliberately when the change is intended.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l19" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>Which test double is best for your own <code>OrderRepository</code> interface in API tests?</legend>
+<label class="opt"><input type="radio" name="l19-q1" value="0"><span>A mock that asserts <code>add</code> was called once with exact arguments</span></label>
+<label class="opt"><input type="radio" name="l19-q1" value="1"><span>A fake: a small in-memory implementation that behaves like the real one</span></label>
+<label class="opt"><input type="radio" name="l19-q1" value="2"><span>No double; always use the real database</span></label>
+<label class="opt"><input type="radio" name="l19-q1" value="3"><span>A stub that returns <code>None</code> for every call</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Fakes test behaviour and survive refactoring. Mocks that pin call sequences make every refactor break tests.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>A test passes alone but fails when the whole suite runs. What’s the most likely cause?</legend>
+<label class="opt"><input type="radio" name="l19-q2" value="0"><span>The test is too slow</span></label>
+<label class="opt"><input type="radio" name="l19-q2" value="1"><span>State leaks between tests, such as a global, a leftover database row or an override not cleared</span></label>
+<label class="opt"><input type="radio" name="l19-q2" value="2"><span>Pytest runs tests in random order by default</span></label>
+<label class="opt"><input type="radio" name="l19-q2" value="3"><span>Coverage is too low</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Isolation problems show up only in combination. Look for shared mutable state.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>What does Hypothesis do when it finds a failing input?</legend>
+<label class="opt"><input type="radio" name="l19-q3" value="0"><span>Stops and prints a random example</span></label>
+<label class="opt"><input type="radio" name="l19-q3" value="1"><span>Shrinks it to a minimal failing example and remembers it for future runs</span></label>
+<label class="opt"><input type="radio" name="l19-q3" value="2"><span>Retries until the test passes</span></label>
+<label class="opt"><input type="radio" name="l19-q3" value="3"><span>Marks the test as flaky</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Shrinking turns a messy random failure into a clear, reproducible case.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why inject a clock instead of calling <code>datetime.now()</code> inside business logic?</legend>
+<label class="opt"><input type="radio" name="l19-q4" value="0"><span><code>datetime.now()</code> is slow</span></label>
+<label class="opt"><input type="radio" name="l19-q4" value="1"><span>Tests can set the time exactly, making time-dependent rules deterministic and easy to cover at the boundaries</span></label>
+<label class="opt"><input type="radio" name="l19-q4" value="2"><span>Mypy rejects <code>datetime.now()</code></span></label>
+<label class="opt"><input type="radio" name="l19-q4" value="3"><span>It avoids time zones</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Hidden dependencies on the real clock are a top source of flaky tests.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://hypothesis.readthedocs.io/en/latest/quickstart.html" target="_blank" rel="noopener">Hypothesis quick start</a></li>
+<li><a href="https://fastapi.tiangolo.com/advanced/async-tests/" target="_blank" rel="noopener">FastAPI: async tests</a></li>
+<li><a href="https://lundberg.github.io/respx/" target="_blank" rel="noopener">respx</a></li>
+<li><a href="https://pytest-xdist.readthedocs.io/" target="_blank" rel="noopener">pytest-xdist</a></li>
+<li><a href="https://martinfowler.com/articles/mocksArentStubs.html" target="_blank" rel="noopener">Martin Fowler: mocks aren’t stubs</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 19 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d7-production.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l18.html"><span>Previous: lesson 18</span>Deploying orderflow to AWS with Terraform</a><a class="next" href="l20.html"><span>Next: lesson 20</span>Production readiness – performance, security, resilience, operations</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

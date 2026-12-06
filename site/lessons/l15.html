@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 15: Reliable event-driven patterns | Backend in 7</title>
+<meta name="description" content="Solve the dual-write problem with a transactional outbox, make consumers idempotent, retry with backoff and jitter, handle poison messages, keep order where it matters, and test it all.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#D9578E" data-lesson-page="15">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class=""></span><span class="on"></span></div>
+    <p class="day-where"><a href="../index.html#day5">Day 5: SQS, Kafka and events</a> · lesson 3 of 3</p>
+    <h1><span class="day-n">Lesson 15</span> Reliable event-driven patterns</h1>
+    <p class="lede">Solve the dual-write problem with a transactional outbox, make consumers idempotent, retry with backoff and jitter, handle poison messages, keep order where it matters, and test it all.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p5.html">Builds towards project 5</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>transactional outbox</li><li>idempotent consumers</li><li>tenacity</li><li>DLQ alarms</li><li>claim check</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l13.html#video">lesson 13</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>Two bugs appear in almost every event-driven system. First, the <strong>dual write</strong>: the API saves the order and then publishes an event; if the process dies between the two, the database and the event stream disagree for ever. Second, <strong>duplicate processing</strong>: a message arrives twice and the customer gets two invoices. The patterns here fix both and are standard interview material.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Dual-write problem:</strong> you can’t commit a database transaction and send to SQS or Kafka atomically.</li>
+<li><strong>Transactional outbox:</strong> write the event into an <code>outbox</code> table in the <strong>same transaction</strong> as the business change. A relay process reads unsent rows and publishes them, then marks them sent. If the relay crashes after publishing but before marking, the event is published again, so consumers must be idempotent. (Change data capture with Debezium reading the PostgreSQL WAL is the heavier-duty version of the same idea.)</li>
+<li><strong>Idempotent consumer:</strong> record each processed message ID in a table with a unique key, in the same transaction as the side effect. A duplicate hits the unique constraint and is skipped.</li>
+<li><strong>External side effects</strong> (S3 uploads, emails, payments) can’t join your database transaction. Make them idempotent themselves: a deterministic S3 key that’s safe to overwrite, or an idempotency key sent to the payment provider.</li>
+<li><strong>Retries:</strong> retry only transient failures (timeouts, throttling, 5xx), with exponential backoff and <strong>jitter</strong> so a fleet of workers doesn’t retry in lockstep. Don’t retry validation errors; send them to the DLQ.</li>
+<li><strong>Claim check:</strong> for big payloads, put the data in S3 and send only the key in the message.</li>
+</ul>
+<h2 id="tutorial-outbox-and-idempotency-in-orderflow">Tutorial: outbox and idempotency in orderflow</h2>
+<pre><code class="language-sql">CREATE TABLE outbox (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id   uuid NOT NULL UNIQUE,
+    topic      text NOT NULL,
+    key        text NOT NULL,
+    payload    jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    sent_at    timestamptz
+);
+CREATE INDEX outbox_unsent_idx ON outbox (id) WHERE sent_at IS NULL;
+
+CREATE TABLE processed_messages (
+    consumer     text NOT NULL,
+    message_id   uuid NOT NULL,
+    processed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (consumer, message_id)
+);
+</code></pre>
+<p>(Create these through an Alembic migration with matching <code>OutboxRow</code> and <code>ProcessedMessage</code> models.)</p>
+<p><strong>1. The business change and the event commit together:</strong></p>
+<pre><code class="language-python"># src/orderflow/services.py
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from orderflow.db import OrderRow, OutboxRow
+from orderflow.domain import Order
+from orderflow.events import OrderEvent
+from orderflow.sql_repository import to_domain
+
+
+class NotFound(Exception):
+    pass
+
+
+def pay_order(session: Session, order_id: UUID) -&gt; Order:
+    row = session.scalars(
+        select(OrderRow).where(OrderRow.id == order_id)
+        .options(selectinload(OrderRow.items)).with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise NotFound(order_id)
+    order = to_domain(row)
+    order.pay()                                     # raises InvalidTransition if not allowed
+    row.status = order.status.value
+    event = OrderEvent(type=&quot;order.paid&quot;, order_id=order.id,
+                       data={&quot;total&quot;: str(order.total().amount)})
+    session.add(OutboxRow(event_id=event.id, topic=&quot;orders.events&quot;, key=str(order.id),
+                          payload=event.model_dump(mode=&quot;json&quot;)))
+    session.commit()                                # both saved, or neither
+    return order
+</code></pre>
+<p><strong>2. A relay publishes what’s waiting.</strong> Run it as its own small loop (or inside the worker):</p>
+<pre><code class="language-python"># src/orderflow/outbox.py
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from orderflow.db import OutboxRow
+
+
+def relay_once(session: Session, send: Callable[[OutboxRow], None], batch: int = 100) -&gt; int:
+    rows = session.scalars(
+        select(OutboxRow)
+        .where(OutboxRow.sent_at.is_(None))
+        .order_by(OutboxRow.id)
+        .limit(batch)
+        .with_for_update(skip_locked=True)          # several relays can run safely
+    ).all()
+    for row in rows:
+        send(row)                                    # SQS send_message, or Kafka produce + flush
+        row.sent_at = datetime.now(UTC)
+    session.commit()
+    return len(rows)
+</code></pre>
+<p><strong>3. Consumers skip what they’ve already done:</strong></p>
+<pre><code class="language-python"># src/orderflow/idempotency.py
+from collections.abc import Callable
+
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from orderflow.db import ProcessedMessage
+from orderflow.events import OrderEvent
+
+
+def handle_once(
+    session: Session, consumer: str, event: OrderEvent,
+    apply: Callable[[Session, OrderEvent], None],
+) -&gt; bool:
+    claimed = session.execute(
+        insert(ProcessedMessage)
+        .values(consumer=consumer, message_id=event.id)
+        .on_conflict_do_nothing()
+        .returning(ProcessedMessage.message_id)
+    ).first()
+    if claimed is None:
+        session.rollback()
+        return False                                # a duplicate: acknowledge it and move on
+    apply(session, event)                           # database side effects, same transaction
+    session.commit()
+    return True
+</code></pre>
+<p>The insert and the side effects commit together. If <code>apply</code> raises, the whole transaction rolls back, the message ID isn’t recorded, and the retry can try again.</p>
+<h3 id="retries-with-backoff-and-jitter">Retries with backoff and jitter</h3>
+<pre><code class="language-python">from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_random_exponential
+
+
+class TransientError(Exception):
+    &quot;&quot;&quot;Timeouts, throttling, 5xx from a dependency.&quot;&quot;&quot;
+
+
+@retry(
+    retry=retry_if_exception_type(TransientError),
+    wait=wait_random_exponential(multiplier=0.5, max=10),   # 0.5 s, 1 s, 2 s... randomised
+    stop=stop_after_attempt(5),
+    reraise=True,
+)
+def charge(order_id: str, amount: str) -&gt; None:
+    ...
+</code></pre>
+<p>With queues you often get retries for free: don’t delete the message and it comes back after the visibility timeout. In-process retries are for short blips; queue redelivery is for longer outages; the DLQ is for things that will never succeed.</p>
+<h3 id="ordering-when-it-matters">Ordering, when it matters</h3>
+<ul>
+<li>Use FIFO message groups or Kafka keys per order (lessons 13 and 14).</li>
+<li>Or make handlers tolerate disorder: carry a <code>version</code> or timestamp and ignore events older than what you’ve stored (<code>UPDATE ... WHERE version &lt; $new</code>).</li>
+<li>Never rely on wall-clock order across different producers.</li>
+</ul>
+<h3 id="testing-event-code">Testing event code</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Level</th>
+<th>What to test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unit</td>
+<td>Handlers as plain functions of <code>(session or fakes, event)</code>; event models serialise and parse (<code>model_validate_json(model_dump_json())</code>)</td>
+</tr>
+<tr>
+<td>Integration</td>
+<td><code>pay_order</code> writes one outbox row in the same transaction; <code>handle_once</code> returns <code>False</code> the second time; relay with a fake <code>send</code></td>
+</tr>
+<tr>
+<td>Contract</td>
+<td>A JSON Schema snapshot of <code>OrderEvent</code> (<code>OrderEvent.model_json_schema()</code>) checked in CI, so a breaking change is a visible diff</td>
+</tr>
+<tr>
+<td>End to end</td>
+<td>Compose stack: create and pay an order, and the worker writes the invoice</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>In a design review, when someone says “and then we publish an event”, ask: what happens if the process dies between the commit and the publish, and what happens if the event is delivered twice? The outbox and idempotent consumers are the standard answers. Mention CDC (Debezium) as the alternative when the outbox table gets busy.</p>
+</blockquote>
+<h2 id="hands-on-lab-75-min">Hands-on lab (75 min)</h2>
+<ol>
+<li>Add the outbox and processed-messages tables with a migration, and the two models.</li>
+<li>Change the pay endpoint to call <code>pay_order</code>, then confirm in psql that one outbox row appears per payment and none when payment fails with 409.</li>
+<li>Run <code>relay_once</code> in a loop in the worker process, publishing to SQS. Kill the relay between <code>send</code> and <code>commit</code> and show the duplicate it creates.</li>
+<li>Wrap the invoice handler in <code>handle_once</code> and show the duplicate from step 3 is skipped.</li>
+<li>Write integration tests for steps 2 and 4.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l15" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>An endpoint commits an order, then calls <code>sqs.send_message</code>. The container is killed between the two. What’s the result?</legend>
+<label class="opt"><input type="radio" name="l15-q1" value="0"><span>SQS rolls back the database</span></label>
+<label class="opt"><input type="radio" name="l15-q1" value="1"><span>The order is saved but no event is ever sent, so downstream systems never hear about it</span></label>
+<label class="opt"><input type="radio" name="l15-q1" value="2"><span>The event is sent twice</span></label>
+<label class="opt"><input type="radio" name="l15-q1" value="3"><span>Nothing; the AWS SDK retries after restart</span></label>
+<p class="why" hidden><strong class="verdict"></strong> That’s the dual-write problem. An outbox row written in the same transaction fixes it.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 2 of 4</span>Why must consumers of an outbox relay be idempotent?</legend>
+<label class="opt"><input type="radio" name="l15-q2" value="0"><span>Outbox rows are deleted before sending</span></label>
+<label class="opt"><input type="radio" name="l15-q2" value="1"><span>The relay can publish an event and crash before marking it sent, so the event is published again</span></label>
+<label class="opt"><input type="radio" name="l15-q2" value="2"><span>SQS reorders messages</span></label>
+<label class="opt"><input type="radio" name="l15-q2" value="3"><span>Kafka drops duplicate keys</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Outbox gives at-least-once publishing. Duplicates are expected and handled by the consumer.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>An idempotent consumer records processed message IDs. Where should that insert happen?</legend>
+<label class="opt"><input type="radio" name="l15-q3" value="0"><span>In a separate transaction, before processing</span></label>
+<label class="opt"><input type="radio" name="l15-q3" value="1"><span>In the same database transaction as the side effects it guards</span></label>
+<label class="opt"><input type="radio" name="l15-q3" value="2"><span>After the message is deleted from the queue</span></label>
+<label class="opt"><input type="radio" name="l15-q3" value="3"><span>In Redis with no expiry</span></label>
+<p class="why" hidden><strong class="verdict"></strong> If they commit separately, a crash in between either loses the work or skips it for ever.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>A payment API call failed with HTTP 400 because the card number is invalid. Should the worker retry with backoff?</legend>
+<label class="opt"><input type="radio" name="l15-q4" value="0"><span>Yes, five times with jitter</span></label>
+<label class="opt"><input type="radio" name="l15-q4" value="1"><span>No, it’s not transient; record the failure (or send it to the DLQ) instead</span></label>
+<label class="opt"><input type="radio" name="l15-q4" value="2"><span>Yes, forever</span></label>
+<label class="opt"><input type="radio" name="l15-q4" value="3"><span>Only if it’s a FIFO queue</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Retry timeouts, throttling and 5xx. A 400 will fail the same way every time.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://microservices.io/patterns/data/transactional-outbox.html" target="_blank" rel="noopener">Transactional outbox pattern</a></li>
+<li><a href="https://microservices.io/patterns/communication-style/idempotent-consumer.html" target="_blank" rel="noopener">Idempotent consumer pattern</a></li>
+<li><a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener">AWS Builders’ Library: timeouts, retries and backoff with jitter</a></li>
+<li><a href="https://tenacity.readthedocs.io/" target="_blank" rel="noopener">Tenacity</a></li>
+<li><a href="https://docs.sqlalchemy.org/en/20/dialects/postgresql.html#insert-on-conflict-upsert" target="_blank" rel="noopener">SQLAlchemy: PostgreSQL INSERT … ON CONFLICT</a></li>
+</ul>
+
+  </div>
+  <aside class="callout" aria-labelledby="today-proj">
+  <p class="callout-kicker">Day 5 project</p>
+  <h2 id="today-proj"><a href="../projects/p5.html">Project 5: Events, workers and the outbox</a></h2>
+  <p>Publish order events reliably with a transactional outbox, process them in an SQS worker with a dead-letter queue, make processing idempotent, and add a Kafka variant. About 3–4 h.</p>
+</aside>
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 15 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d5-messaging.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l14.html"><span>Previous: lesson 14</span>Kafka for Python developers</a><a class="next" href="../projects/p5.html"><span>Next: day 5 project</span>Events, workers and the outbox</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

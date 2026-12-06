@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 11: A local stack with Docker Compose | Backend in 7</title>
+<meta name="description" content="Run the API, a worker, a migration job, PostgreSQL, Kafka and a local AWS emulator together, with health checks, start-up order and one command to reset everything.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="../assets/style.css">
+<script defer src="../assets/app.js"></script>
+</head>
+<body class="day-page" data-root="../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="../index.html">Route</a><a href="../projects/index.html">Projects</a><a href="../videos.html">Videos</a><a href="../practice/index.html">Practice exam</a><a href="../skills.html">Skills map</a><a href="../reference.html">Reference</a></nav>
+    <a class="progress-pill" href="../index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+
+<article class="day" style="--c:#C98A00" data-lesson-page="11">
+  <header class="day-head">
+    <div class="day-line" aria-hidden="true"><span class=""></span><span class="on"></span><span class=""></span></div>
+    <p class="day-where"><a href="../index.html#day4">Day 4: Docker and CI</a> · lesson 2 of 3</p>
+    <h1><span class="day-n">Lesson 11</span> A local stack with Docker Compose</h1>
+    <p class="lede">Run the API, a worker, a migration job, PostgreSQL, Kafka and a local AWS emulator together, with health checks, start-up order and one command to reset everything.</p>
+    <div class="facts">
+      <span class="fact">About 2 h</span>
+      <a class="fact proj" href="../projects/p4.html">Builds towards project 4</a>
+    </div>
+    <div class="chips tools"><span class="chips-label">Tools</span><ul><li>Docker Compose</li><li>PostgreSQL</li><li>moto server</li><li>Apache Kafka</li><li>health checks</li><li>profiles</li></ul></div>
+  </header>
+  <p class="video-link">Today’s video is in <a href="l10.html#video">lesson 10</a>.</p>
+  <div class="prose">
+<h2 id="why-it-matters">Why it matters</h2>
+<p>A good Compose file is how a new engineer gets the whole platform running on day one, and how integration tests get real dependencies. You’ll use it for the rest of this week: PostgreSQL for orders, an AWS emulator for SQS and S3, and Kafka for the streaming variant on day 5.</p>
+<h2 id="key-concepts">Key concepts</h2>
+<ul>
+<li><strong>Services</strong> are containers built from your Dockerfile or pulled from a registry. Compose puts them on one network where each is reachable by its service name (<code>db</code>, <code>aws</code>, <code>kafka</code>).</li>
+<li><strong><code>depends_on</code> with conditions</strong> controls start-up order: <code>service_healthy</code> waits for a health check, <code>service_completed_successfully</code> waits for a one-off job such as migrations.</li>
+<li><strong>Volumes</strong> keep data between restarts; <code>docker compose down -v</code> deletes them for a clean slate.</li>
+<li><strong>Profiles</strong> keep optional services (Kafka) off unless asked for.</li>
+<li><strong>A free AWS emulator.</strong> LocalStack’s free image was replaced in March 2026 by one that needs an account and auth token. <strong>moto</strong> in server mode is open source, needs no account and covers SQS and S3 well, which is all this course needs. AWS SDKs and the AWS CLI honour <code>AWS_ENDPOINT_URL</code>, so pointing the app at the emulator is one environment variable.</li>
+</ul>
+<h2 id="tutorial-compose-yaml-for-orderflow">Tutorial: compose.yaml for orderflow</h2>
+<pre><code class="language-yaml">name: orderflow
+
+x-app-env: &amp;app-env
+  ORDERFLOW_DATABASE_URL: postgresql+psycopg://app:dev@db:5432/orderflow
+  ORDERFLOW_EVENTS_QUEUE: orderflow-events
+  ORDERFLOW_INVOICE_BUCKET: orderflow-invoices
+  AWS_ENDPOINT_URL: http://aws:5000
+  AWS_DEFAULT_REGION: ap-southeast-2
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+services:
+  db:
+    image: postgres:17
+    environment: {POSTGRES_USER: app, POSTGRES_PASSWORD: dev, POSTGRES_DB: orderflow}
+    ports: [&quot;5432:5432&quot;]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [&quot;CMD-SHELL&quot;, &quot;pg_isready -U app -d orderflow&quot;]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  aws:
+    image: motoserver/moto:5.1.22
+    ports: [&quot;5000:5000&quot;]
+    healthcheck:
+      test: [&quot;CMD&quot;, &quot;python&quot;, &quot;-c&quot;, &quot;import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/moto-api/')&quot;]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    command: [&quot;alembic&quot;, &quot;upgrade&quot;, &quot;head&quot;]
+    environment: *app-env
+    depends_on:
+      db: {condition: service_healthy}
+
+  bootstrap:
+    build: .
+    command: [&quot;python&quot;, &quot;-m&quot;, &quot;orderflow.dev.bootstrap_aws&quot;]
+    environment: *app-env
+    depends_on:
+      aws: {condition: service_healthy}
+
+  api:
+    build: .
+    ports: [&quot;8000:8000&quot;]
+    environment: *app-env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      bootstrap: {condition: service_completed_successfully}
+    develop:
+      watch:
+        - {action: rebuild, path: ./src}
+
+  worker:
+    build: .
+    command: [&quot;python&quot;, &quot;-m&quot;, &quot;orderflow.worker&quot;]
+    environment: *app-env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      bootstrap: {condition: service_completed_successfully}
+
+  kafka:
+    image: apache/kafka:4.3.0
+    profiles: [kafka]
+    ports: [&quot;9092:9092&quot;]
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093,PLAINTEXT_HOST://:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+
+volumes:
+  pgdata:
+</code></pre>
+<p>Kafka has two listeners on purpose: containers on the Compose network connect to <code>kafka:19092</code>, and programs on your laptop connect to <code>localhost:9092</code>. A broker tells clients which address to use next, so a single listener only works for one of the two.</p>
+<p>moto keeps everything in memory, so a small bootstrap module creates the queue, its dead-letter queue and the bucket each time the stack starts:</p>
+<pre><code class="language-python"># src/orderflow/dev/bootstrap_aws.py  (also add an empty src/orderflow/dev/__init__.py)
+import json
+import os
+
+import boto3
+
+
+def main() -&gt; None:
+    region = os.environ.get(&quot;AWS_DEFAULT_REGION&quot;, &quot;ap-southeast-2&quot;)
+    sqs = boto3.client(&quot;sqs&quot;)                      # AWS_ENDPOINT_URL points it at the emulator
+    s3 = boto3.client(&quot;s3&quot;)
+
+    dlq_url = sqs.create_queue(QueueName=&quot;orderflow-events-dlq&quot;)[&quot;QueueUrl&quot;]
+    dlq_arn = sqs.get_queue_attributes(QueueUrl=dlq_url, AttributeNames=[&quot;QueueArn&quot;])[
+        &quot;Attributes&quot;][&quot;QueueArn&quot;]
+    sqs.create_queue(
+        QueueName=&quot;orderflow-events&quot;,
+        Attributes={
+            &quot;VisibilityTimeout&quot;: &quot;30&quot;,
+            &quot;RedrivePolicy&quot;: json.dumps({&quot;deadLetterTargetArn&quot;: dlq_arn, &quot;maxReceiveCount&quot;: &quot;3&quot;}),
+        },
+    )
+    s3.create_bucket(
+        Bucket=os.environ.get(&quot;ORDERFLOW_INVOICE_BUCKET&quot;, &quot;orderflow-invoices&quot;),
+        CreateBucketConfiguration={&quot;LocationConstraint&quot;: region},
+    )
+    print(&quot;local AWS resources ready&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</code></pre>
+<p>Add boto3 to the project with <code>uv add boto3</code> (and <code>uv add --dev &quot;boto3-stubs[s3,sqs]&quot;</code> for Mypy).</p>
+<h3 id="everyday-commands">Everyday commands</h3>
+<pre><code class="language-bash">docker compose up -d --build                  # build and start everything in the background
+docker compose ps                              # state and health of each service
+docker compose logs -f api worker              # follow two services
+docker compose exec db psql -U app orderflow   # a psql shell inside the database container
+docker compose run --rm api pytest -m &quot;not integration&quot;   # one-off command in a fresh container
+docker compose --profile kafka up -d kafka     # start the optional Kafka broker
+docker compose watch                            # rebuild the API when src/ changes
+docker compose down                             # stop and remove containers (keep data)
+docker compose down -v                          # ...and delete the database volume too
+</code></pre>
+<p>From your laptop, point the AWS CLI at the emulator to look around:</p>
+<pre><code class="language-bash">export AWS_ENDPOINT_URL=http://localhost:5000 AWS_DEFAULT_REGION=ap-southeast-2 \
+       AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+aws sqs list-queues
+aws s3 ls
+</code></pre>
+<h3 id="when-things-don-t-start">When things don’t start</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Likely cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connection refused</code> to <code>localhost:5432</code> from inside the API container</td>
+<td>Inside the network, the database is <code>db:5432</code>; <code>localhost</code> is the container itself</td>
+</tr>
+<tr>
+<td>API starts before tables exist</td>
+<td><code>depends_on</code> without a condition only waits for the container to <em>start</em>; use <code>service_completed_successfully</code> on <code>migrate</code></td>
+</tr>
+<tr>
+<td>Port is already allocated</td>
+<td>Something on the host uses 5432 or 8000; change the left-hand port (<code>&quot;5433:5432&quot;</code>)</td>
+</tr>
+<tr>
+<td>Old schema or data</td>
+<td>The <code>pgdata</code> volume survived: <code>docker compose down -v</code></td>
+</tr>
+<tr>
+<td>Kafka client hangs on <code>localhost:19092</code></td>
+<td>That listener is for containers. From the host use <code>localhost:9092</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="on-the-job">On the job</h2>
+<blockquote>
+<p>Teams often keep two Compose files: <code>compose.yaml</code> for the full stack and a smaller one (or a profile) with just the dependencies, so you can run the API from your IDE with a debugger against containerised PostgreSQL and AWS emulators. Keep the emulator endpoint in configuration only; application code should never contain <code>localhost:5000</code>.</p>
+</blockquote>
+<h2 id="hands-on-lab-60-min">Hands-on lab (60 min)</h2>
+<ol>
+<li>Write <code>compose.yaml</code> and the bootstrap module, then <code>docker compose up -d --build</code> and check <code>docker compose ps</code> shows everything healthy or completed.</li>
+<li>Create an order through <code>http://localhost:8000/docs</code>, then find it with <code>docker compose exec db psql -U app orderflow -c &quot;select * from orders&quot;</code>.</li>
+<li>List the queues and bucket with the AWS CLI against the emulator.</li>
+<li>Start Kafka with the profile and create a topic: <code>docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic orders.events --partitions 3</code>.</li>
+<li>Run <code>docker compose down -v</code> and <code>up</code> again, and confirm the migrate and bootstrap jobs rebuild everything from nothing.</li>
+</ol>
+<h2 id="check-yourself">Check yourself</h2>
+<div class="quiz" data-quiz="l11" data-total="4">
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 1 of 4</span>The API container can’t connect to PostgreSQL at <code>localhost:5432</code>, but your laptop can. Why?</legend>
+<label class="opt"><input type="radio" name="l11-q1" value="0"><span>PostgreSQL only accepts local connections</span></label>
+<label class="opt"><input type="radio" name="l11-q1" value="1"><span>Inside the Compose network, <code>localhost</code> is the API container itself; the database is reachable as <code>db:5432</code></span></label>
+<label class="opt"><input type="radio" name="l11-q1" value="2"><span>The port mapping is wrong</span></label>
+<label class="opt"><input type="radio" name="l11-q1" value="3"><span>The API needs <code>network_mode: host</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> Services reach each other by service name. Port mappings are only for the host.</p>
+</fieldset>
+<fieldset class="q" data-answer="2">
+<legend><span class="q-num">Question 2 of 4</span>Which <code>depends_on</code> condition makes the API wait until database migrations have finished?</legend>
+<label class="opt"><input type="radio" name="l11-q2" value="0"><span><code>service_started</code></span></label>
+<label class="opt"><input type="radio" name="l11-q2" value="1"><span><code>service_healthy</code> on <code>db</code></span></label>
+<label class="opt"><input type="radio" name="l11-q2" value="2"><span><code>service_completed_successfully</code> on the <code>migrate</code> job</span></label>
+<label class="opt"><input type="radio" name="l11-q2" value="3"><span><code>restart: on-failure</code></span></label>
+<p class="why" hidden><strong class="verdict"></strong> A one-off job that exits 0 satisfies <code>service_completed_successfully</code>; anything else stops dependants from starting.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 3 of 4</span>Why does this course use moto server rather than LocalStack for local SQS and S3?</legend>
+<label class="opt"><input type="radio" name="l11-q3" value="0"><span>moto is faster at S3 uploads</span></label>
+<label class="opt"><input type="radio" name="l11-q3" value="1"><span>Since March 2026 LocalStack’s image needs an account and auth token; moto is open source with no account, and covers SQS and S3</span></label>
+<label class="opt"><input type="radio" name="l11-q3" value="2"><span>LocalStack doesn’t support SQS</span></label>
+<label class="opt"><input type="radio" name="l11-q3" value="3"><span>AWS forbids emulators</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Either works if you have a LocalStack account. moto keeps the course free of sign-ups.</p>
+</fieldset>
+<fieldset class="q" data-answer="1">
+<legend><span class="q-num">Question 4 of 4</span>Why does the Kafka service define two listeners?</legend>
+<label class="opt"><input type="radio" name="l11-q4" value="0"><span>One for producers and one for consumers</span></label>
+<label class="opt"><input type="radio" name="l11-q4" value="1"><span>Clients inside the Compose network and clients on the host need different advertised addresses</span></label>
+<label class="opt"><input type="radio" name="l11-q4" value="2"><span>Kafka always needs two brokers</span></label>
+<label class="opt"><input type="radio" name="l11-q4" value="3"><span>One listener is for ZooKeeper</span></label>
+<p class="why" hidden><strong class="verdict"></strong> Kafka tells clients which address to reconnect to, so containers get <code>kafka:19092</code> and the host gets <code>localhost:9092</code>.</p>
+</fieldset>
+<p class="quiz-score" aria-live="polite"></p>
+<button type="button" class="btn quiet quiz-reset" hidden>Try the questions again</button>
+</div>
+<h2 id="go-deeper">Go deeper</h2>
+<ul>
+<li><a href="https://docs.docker.com/reference/compose-file/services/" target="_blank" rel="noopener">Compose file reference: services</a></li>
+<li><a href="https://docs.docker.com/compose/how-tos/startup-order/" target="_blank" rel="noopener">Control start-up order in Compose</a></li>
+<li><a href="https://docs.docker.com/compose/how-tos/file-watch/" target="_blank" rel="noopener">Compose watch</a></li>
+<li><a href="https://docs.getmoto.org/en/latest/docs/server_mode.html" target="_blank" rel="noopener">moto server mode</a></li>
+<li><a href="https://hub.docker.com/r/apache/kafka" target="_blank" rel="noopener">Apache Kafka Docker image</a></li>
+<li><a href="https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html" target="_blank" rel="noopener">AWS SDKs: service-specific endpoints</a></li>
+</ul>
+
+  </div>
+  
+  <div class="done-bar">
+    <button type="button" class="btn primary" data-toggle-done>Mark lesson 11 as done</button>
+    <a class="linkish" href="https://github.com/GenEmber77/backend-dev-learning/blob/main/content/days/d4-docker.md" target="_blank" rel="noopener">Suggest a fix on GitHub</a>
+  </div>
+  <nav class="pager" aria-label="Previous and next lesson"><a class="prev" href="l10.html"><span>Previous: lesson 10</span>Docker images for Python services</a><a class="next" href="l12.html"><span>Next: lesson 12</span>Config, logs, health checks and a CI pipeline</a></nav>
+</article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

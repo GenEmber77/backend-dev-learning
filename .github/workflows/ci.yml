@@ -1,0 +1,25 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "markdown-it-py==4.2.0" pyyaml
+      - name: Build the site from content
+        run: python3 tools/build.py
+      - name: Committed site matches the content
+        run: git diff --stat --exit-code -- site
+      - name: Internal links
+        run: python3 tools/check_links.py
+      - name: Shell scripts
+        run: shellcheck -S error deploy/*.sh tools/*.sh tests/*.sh
+      - name: Deploy scripts, end to end
+        run: bash tests/deploy-test.sh

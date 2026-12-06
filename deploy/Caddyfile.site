@@ -1,0 +1,33 @@
+# Seven Days to Python Backend on AWS: static site served by Caddy.
+# Installed to /etc/caddy/sites.d/backend-dev-learning.caddy by /opt/backend-dev-learning/deploy/install.sh.
+# Don't edit the installed copy: change this template in the repo, or re-run install.sh.
+__ADDRESS__ {
+	root * __APP_DIR__/site
+	encode {
+		gzip
+		match {
+			header Content-Type text/html* text/css* text/javascript* application/javascript* image/svg+xml* application/json* text/plain*
+		}
+	}
+	try_files {path} {path}.html
+	file_server
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+		-Server
+	}
+	@static path /assets/* /videos/*
+	header @static Cache-Control "public, max-age=86400"
+	@pages path / *.html
+	header @pages Cache-Control "no-cache"
+
+	handle_errors {
+		@notfound expression {err.status_code} == 404
+		handle @notfound {
+			rewrite * /404.html
+			file_server
+		}
+	}
+}

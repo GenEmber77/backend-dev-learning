@@ -1,0 +1,5 @@
+dist/
+build-stills/
+__pycache__/
+*.part.mp4
+.DS_Store

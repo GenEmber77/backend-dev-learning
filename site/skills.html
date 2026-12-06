@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skills map | Backend in 7</title>
+<meta name="description" content="Every technology in the job post mapped to lessons, projects and a self-check list.">
+<meta name="theme-color" content="#17202E">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/fira-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+<script defer src="assets/app.js"></script>
+</head>
+<body class="" data-root="">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="index.html" aria-label="Seven Days to Python Backend on AWS, home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 26 V8 M5 26 H27" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M9 21 L14 15 L19 18 L26 9" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="9" r="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="2.4"/></svg>
+      <span>Backend in 7</span>
+    </a>
+    <nav class="nav" aria-label="Main"><a href="index.html">Route</a><a href="projects/index.html">Projects</a><a href="videos.html">Videos</a><a href="practice/index.html">Practice exam</a><a href="skills.html" aria-current="page">Skills map</a><a href="reference.html">Reference</a></nav>
+    <a class="progress-pill" href="index.html#route" data-progress-pill><span data-done-count>0</span> of 21</a>
+  </div>
+</header>
+<main id="main">
+<div class="page-head"><h1>The job post, skill by skill</h1>
+<blockquote class="jobpost"><p>Platform is primarily built in Python and hosted on AWS, incorporating Flask/FastAPI, Pytest, Mypy, Docker, PostgreSQL, SQS/Kafka, S3, and Terraform.</p></blockquote>
+<p class="lede">Each technology in the post, where this course teaches it, and what "competent" looks like. Tick a line only when you could do it in front of an interviewer without notes.</p>
+<p class="skill-total"><strong data-skill-count>0</strong> of 36 ticked</p></div>
+<article class="skills" data-project="skills"><section class="skill" style="--c:#2F6DB5" id="python">
+  <h2>Python</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l01.html" title="Modern Python for backend engineers">1</a>, <a href="lessons/l02.html" title="Type hints and Mypy in strict mode">2</a>, <a href="lessons/l03.html" title="Testing with Pytest">3</a>, <a href="lessons/l05.html" title="Async Python without the traps">5</a></span><span>Projects <a href="projects/p1.html" title="orderflow-core, a typed and tested domain package">P1</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="0"> <span>Set up a project with pyproject.toml, a lock file and a src layout, and explain each part</span></label></li><li class="task"><label><input type="checkbox" data-task="1"> <span>Model a domain with dataclasses, enums and Decimal, without mutable-default or float-money bugs</span></label></li><li class="task"><label><input type="checkbox" data-task="2"> <span>Explain the GIL, threads, processes and asyncio, and choose between them for an I/O-bound service</span></label></li><li class="task"><label><input type="checkbox" data-task="3"> <span>Read and write idiomatic Python in a code review, including context managers and generators</span></label></li></ul>
+</section><section class="skill" style="--c:#D9578E" id="aws">
+  <h2>AWS</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l13.html" title="Amazon SQS from Python">13</a>, <a href="lessons/l16.html" title="Amazon S3 for application developers">16</a>, <a href="lessons/l17.html" title="Terraform fundamentals">17</a>, <a href="lessons/l18.html" title="Deploying orderflow to AWS with Terraform">18</a>, <a href="lessons/l20.html" title="Production readiness – performance, security, resilience, operations">20</a></span><span>Projects <a href="projects/p6.html" title="Invoices in S3 and orderflow on AWS with Terraform">P6</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="4"> <span>Explain the difference between an ECS task execution role and a task role</span></label></li><li class="task"><label><input type="checkbox" data-task="5"> <span>Deploy a container to ECS Fargate behind an ALB with RDS, SQS and S3, and tear it down</span></label></li><li class="task"><label><input type="checkbox" data-task="6"> <span>Give a CI pipeline AWS access through OIDC with no stored keys</span></label></li><li class="task"><label><input type="checkbox" data-task="7"> <span>Pick the CloudWatch alarms that matter for an API and a queue worker</span></label></li></ul>
+</section><section class="skill" style="--c:#00897B" id="flask-fastapi">
+  <h2>Flask / FastAPI</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l04.html" title="Building an HTTP API with FastAPI">4</a>, <a href="lessons/l05.html" title="Async Python without the traps">5</a>, <a href="lessons/l06.html" title="The same service in Flask, and choosing between them">6</a></span><span>Projects <a href="projects/p2.html" title="orderflow-api in FastAPI, with a Flask port">P2</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="8"> <span>Build a FastAPI endpoint with Pydantic validation, dependencies and correct status codes</span></label></li><li class="task"><label><input type="checkbox" data-task="9"> <span>Explain when an async endpoint blocks the event loop and how to avoid it</span></label></li><li class="task"><label><input type="checkbox" data-task="10"> <span>Write the same endpoint in Flask with an app factory, a blueprint and error handlers</span></label></li><li class="task"><label><input type="checkbox" data-task="11"> <span>Compare ASGI and WSGI and say which server runs each in production</span></label></li></ul>
+</section><section class="skill" style="--c:#2F6DB5" id="pytest">
+  <h2>Pytest</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l03.html" title="Testing with Pytest">3</a>, <a href="lessons/l09.html" title="Migrations with Alembic and tests against a real database">9</a>, <a href="lessons/l19.html" title="A testing strategy that scales">19</a></span><span>Projects <a href="projects/p1.html" title="orderflow-core, a typed and tested domain package">P1</a>, <a href="projects/p3.html" title="Persist orderflow in PostgreSQL">P3</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="12"> <span>Write fixtures with the right scope, including yield fixtures that clean up</span></label></li><li class="task"><label><input type="checkbox" data-task="13"> <span>Parametrize tests and use tmp_path, monkeypatch and caplog</span></label></li><li class="task"><label><input type="checkbox" data-task="14"> <span>Run integration tests against a real PostgreSQL with per-test rollback</span></label></li><li class="task"><label><input type="checkbox" data-task="15"> <span>Choose between a fake, a stub and a mock, and explain why</span></label></li></ul>
+</section><section class="skill" style="--c:#2F6DB5" id="mypy">
+  <h2>Mypy</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l02.html" title="Type hints and Mypy in strict mode">2</a>, <a href="lessons/l19.html" title="A testing strategy that scales">19</a></span><span>Projects <a href="projects/p1.html" title="orderflow-core, a typed and tested domain package">P1</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="16"> <span>Run Mypy in strict mode and fix Optional, Any and missing-generic errors</span></label></li><li class="task"><label><input type="checkbox" data-task="17"> <span>Use Protocol, TypedDict, Literal and generics where they help</span></label></li><li class="task"><label><input type="checkbox" data-task="18"> <span>Introduce Mypy gradually into an untyped codebase with per-module settings</span></label></li></ul>
+</section><section class="skill" style="--c:#C98A00" id="docker">
+  <h2>Docker</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l10.html" title="Docker images for Python services">10</a>, <a href="lessons/l11.html" title="A local stack with Docker Compose">11</a>, <a href="lessons/l12.html" title="Config, logs, health checks and a CI pipeline">12</a></span><span>Projects <a href="projects/p4.html" title="Containerise orderflow and add CI">P4</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="19"> <span>Write a multi-stage Dockerfile that runs as a non-root user and caches dependencies</span></label></li><li class="task"><label><input type="checkbox" data-task="20"> <span>Run the API, a worker, PostgreSQL, Kafka and an AWS emulator with Docker Compose</span></label></li><li class="task"><label><input type="checkbox" data-task="21"> <span>Explain PID 1, SIGTERM and graceful shutdown in a container</span></label></li></ul>
+</section><section class="skill" style="--c:#7B3FA0" id="postgresql">
+  <h2>PostgreSQL</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l07.html" title="PostgreSQL essentials for application developers">7</a>, <a href="lessons/l08.html" title="SQLAlchemy 2.0 and psycopg 3">8</a>, <a href="lessons/l09.html" title="Migrations with Alembic and tests against a real database">9</a></span><span>Projects <a href="projects/p3.html" title="Persist orderflow in PostgreSQL">P3</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="22"> <span>Design tables with the right types, constraints and indexes, and read EXPLAIN ANALYZE output</span></label></li><li class="task"><label><input type="checkbox" data-task="23"> <span>Prevent lost updates with row locks or optimistic versioning</span></label></li><li class="task"><label><input type="checkbox" data-task="24"> <span>Use SQLAlchemy 2.0 typed models and sessions without N+1 queries</span></label></li><li class="task"><label><input type="checkbox" data-task="25"> <span>Write and review an Alembic migration that is safe to run with no downtime</span></label></li></ul>
+</section><section class="skill" style="--c:#D9578E" id="sqs-kafka">
+  <h2>SQS / Kafka</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l13.html" title="Amazon SQS from Python">13</a>, <a href="lessons/l14.html" title="Kafka for Python developers">14</a>, <a href="lessons/l15.html" title="Reliable event-driven patterns">15</a></span><span>Projects <a href="projects/p5.html" title="Events, workers and the outbox">P5</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="26"> <span>Explain visibility timeouts, long polling, dead-letter queues and FIFO message groups</span></label></li><li class="task"><label><input type="checkbox" data-task="27"> <span>Explain Kafka partitions, keys, consumer groups and offset commits</span></label></li><li class="task"><label><input type="checkbox" data-task="28"> <span>Implement a transactional outbox and an idempotent consumer</span></label></li><li class="task"><label><input type="checkbox" data-task="29"> <span>Choose SQS or Kafka for a given workload and defend the choice</span></label></li></ul>
+</section><section class="skill" style="--c:#E8730C" id="s3">
+  <h2>S3</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l16.html" title="Amazon S3 for application developers">16</a></span><span>Projects <a href="projects/p6.html" title="Invoices in S3 and orderflow on AWS with Terraform">P6</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="30"> <span>Upload, stream and list objects with boto3, and test it with moto</span></label></li><li class="task"><label><input type="checkbox" data-task="31"> <span>Issue presigned URLs for upload and download, and know when they expire</span></label></li><li class="task"><label><input type="checkbox" data-task="32"> <span>Lock a bucket down with Block Public Access, encryption and a least-privilege policy</span></label></li></ul>
+</section><section class="skill" style="--c:#E8730C" id="terraform">
+  <h2>Terraform</h2>
+  <p class="skill-links"><span>Lessons <a href="lessons/l17.html" title="Terraform fundamentals">17</a>, <a href="lessons/l18.html" title="Deploying orderflow to AWS with Terraform">18</a></span><span>Projects <a href="projects/p6.html" title="Invoices in S3 and orderflow on AWS with Terraform">P6</a></span></p>
+  <p class="skill-can">I can…</p>
+  <ul class="checklist"><li class="task"><label><input type="checkbox" data-task="33"> <span>Explain state, plan and apply, and set up an S3 backend with native locking</span></label></li><li class="task"><label><input type="checkbox" data-task="34"> <span>Use variables, outputs, locals, for_each and modules</span></label></li><li class="task"><label><input type="checkbox" data-task="35"> <span>Refactor safely with moved blocks and recover from drift</span></label></li></ul>
+</section></article>
+</main>
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Built for one engineer's seven-day plan towards a Python backend role on AWS. Checked against current documentation in December 2026; tools and limits change, so follow the official links when in doubt.</p>
+    <p class="foot-actions">
+      <button type="button" class="linkish" data-export>Back up my progress</button>
+      <label class="linkish">Restore progress<input type="file" accept="application/json" data-import hidden></label>
+      <a href="https://github.com/GenEmber77/backend-dev-learning" target="_blank" rel="noopener">Source on GitHub</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

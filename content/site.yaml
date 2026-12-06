@@ -1,0 +1,150 @@
+# Site settings and structure. Edit here, then run: python3 tools/build.py
+title: Seven Days to Python Backend on AWS
+short_title: Backend in 7
+tagline: Python, FastAPI and Flask, Pytest, Mypy, Docker, PostgreSQL, SQS and Kafka, S3 and Terraform, one focused day at a time.
+base_url: http://backend.ortecplus.com
+repo: https://github.com/GenEmber77/backend-dev-learning
+job_post: >-
+  Platform is primarily built in Python and hosted on AWS, incorporating Flask/FastAPI, Pytest, Mypy,
+  Docker, PostgreSQL, SQS/Kafka, S3, and Terraform.
+
+days:
+  - id: 1
+    name: Python, types and tests
+    short: Python + tests
+    color: "#2F6DB5"
+    file: d1-python.md
+    video: v1
+    project: p1
+    blurb: Modern project setup with uv, Python idioms that matter on a backend, strict Mypy and Pytest.
+  - id: 2
+    name: APIs with FastAPI and Flask
+    short: APIs
+    color: "#00897B"
+    file: d2-apis.md
+    video: v2
+    project: p2
+    blurb: A typed HTTP API in FastAPI, async without the traps, and the same service in Flask.
+  - id: 3
+    name: PostgreSQL from Python
+    short: PostgreSQL
+    color: "#7B3FA0"
+    file: d3-postgres.md
+    video: v3
+    project: p3
+    blurb: Schema, indexes and transactions, SQLAlchemy 2.0 with psycopg 3, Alembic migrations and real-database tests.
+  - id: 4
+    name: Docker and CI
+    short: Docker + CI
+    color: "#C98A00"
+    file: d4-docker.md
+    video: v4
+    project: p4
+    blurb: Small, safe images for Python, a Compose stack for local work, config, logs, health checks and a CI pipeline.
+  - id: 5
+    name: SQS, Kafka and events
+    short: SQS + Kafka
+    color: "#D9578E"
+    file: d5-messaging.md
+    video: v5
+    project: p5
+    blurb: Queues and streams from Python, delivery guarantees, the outbox pattern and idempotent workers.
+  - id: 6
+    name: S3 and Terraform on AWS
+    short: S3 + Terraform
+    color: "#E8730C"
+    file: d6-aws.md
+    video: v6
+    project: p6
+    blurb: S3 for application developers, Terraform fundamentals, and the whole service deployed to ECS Fargate.
+  - id: 7
+    name: Production and the interview
+    short: Production
+    color: "#5E8F12"
+    file: d7-production.md
+    video: v7
+    project: p7
+    blurb: A testing strategy that scales, performance, security and resilience, then system design and interview practice.
+
+# The job post, item by item. Lessons and projects are listed by number; "can" lines become a self-check list.
+skills:
+  - name: Python
+    lessons: [1, 2, 3, 5]
+    projects: [p1]
+    can:
+      - Set up a project with pyproject.toml, a lock file and a src layout, and explain each part
+      - Model a domain with dataclasses, enums and Decimal, without mutable-default or float-money bugs
+      - Explain the GIL, threads, processes and asyncio, and choose between them for an I/O-bound service
+      - Read and write idiomatic Python in a code review, including context managers and generators
+  - name: AWS
+    lessons: [13, 16, 17, 18, 20]
+    projects: [p6]
+    can:
+      - Explain the difference between an ECS task execution role and a task role
+      - Deploy a container to ECS Fargate behind an ALB with RDS, SQS and S3, and tear it down
+      - Give a CI pipeline AWS access through OIDC with no stored keys
+      - Pick the CloudWatch alarms that matter for an API and a queue worker
+  - name: Flask / FastAPI
+    lessons: [4, 5, 6]
+    projects: [p2]
+    can:
+      - Build a FastAPI endpoint with Pydantic validation, dependencies and correct status codes
+      - Explain when an async endpoint blocks the event loop and how to avoid it
+      - Write the same endpoint in Flask with an app factory, a blueprint and error handlers
+      - Compare ASGI and WSGI and say which server runs each in production
+  - name: Pytest
+    lessons: [3, 9, 19]
+    projects: [p1, p3]
+    can:
+      - Write fixtures with the right scope, including yield fixtures that clean up
+      - Parametrize tests and use tmp_path, monkeypatch and caplog
+      - Run integration tests against a real PostgreSQL with per-test rollback
+      - Choose between a fake, a stub and a mock, and explain why
+  - name: Mypy
+    lessons: [2, 19]
+    projects: [p1]
+    can:
+      - Run Mypy in strict mode and fix Optional, Any and missing-generic errors
+      - Use Protocol, TypedDict, Literal and generics where they help
+      - Introduce Mypy gradually into an untyped codebase with per-module settings
+  - name: Docker
+    lessons: [10, 11, 12]
+    projects: [p4]
+    can:
+      - Write a multi-stage Dockerfile that runs as a non-root user and caches dependencies
+      - Run the API, a worker, PostgreSQL, Kafka and an AWS emulator with Docker Compose
+      - Explain PID 1, SIGTERM and graceful shutdown in a container
+  - name: PostgreSQL
+    lessons: [7, 8, 9]
+    projects: [p3]
+    can:
+      - Design tables with the right types, constraints and indexes, and read EXPLAIN ANALYZE output
+      - Prevent lost updates with row locks or optimistic versioning
+      - Use SQLAlchemy 2.0 typed models and sessions without N+1 queries
+      - Write and review an Alembic migration that is safe to run with no downtime
+  - name: SQS / Kafka
+    lessons: [13, 14, 15]
+    projects: [p5]
+    can:
+      - Explain visibility timeouts, long polling, dead-letter queues and FIFO message groups
+      - Explain Kafka partitions, keys, consumer groups and offset commits
+      - Implement a transactional outbox and an idempotent consumer
+      - Choose SQS or Kafka for a given workload and defend the choice
+  - name: S3
+    lessons: [16]
+    projects: [p6]
+    can:
+      - Upload, stream and list objects with boto3, and test it with moto
+      - Issue presigned URLs for upload and download, and know when they expire
+      - Lock a bucket down with Block Public Access, encryption and a least-privilege policy
+  - name: Terraform
+    lessons: [17, 18]
+    projects: [p6]
+    can:
+      - Explain state, plan and apply, and set up an S3 backend with native locking
+      - Use variables, outputs, locals, for_each and modules
+      - Refactor safely with moved blocks and recover from drift
+
+exam:
+  minutes: 60
+  pass: 75
